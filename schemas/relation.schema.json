@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki/schemas/relation.schema.json",
+  "title": "Relation",
+  "description": "关系记录。显式引用为高置信度，推断关系必须标记置信度（DAT-007）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["relation_id", "kind", "source", "target", "confidence", "evidence"],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "relation_id": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "project_has_module", "project_has_file", "project_has_config", "project_has_doc",
+        "module_has_file", "module_has_config", "module_has_doc",
+        "file_imports_sdk_module", "file_imports_local",
+        "file_uses_sdk_symbol", "file_uses_local_component", "file_uses_symbol_candidate",
+        "symbol_documented_by", "translation_of", "superseded_by",
+        "module_targets_api_level"
+      ]
+    },
+    "source": { "type": "string", "minLength": 1 },
+    "target": { "type": "string", "minLength": 1 },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "1.0 表示显式证据；小于 1 表示推断，必须在展示与排序中体现"
+    },
+    "evidence": { "type": "string", "minLength": 1 },
+    "repo_path": { "type": ["string", "null"] },
+    "snapshot_id": { "type": ["string", "null"] },
+    "imported_names": { "type": ["array", "null"], "items": { "type": "string" } },
+    "occurrences": { "type": ["integer", "null"], "minimum": 0 },
+    "resolution": {
+      "type": ["string", "null"],
+      "enum": ["pending", "resolved", "unresolved", null],
+      "description": "跨快照才能判定的引用在 L2 记为 pending，由 L3 对账后改写（ARCHITECTURE §3.2.3）"
+    },
+    "similarity": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+    "same_directory": { "type": ["boolean", "null"] }
+  }
+}

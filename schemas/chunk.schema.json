@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki/schemas/chunk.schema.json",
+  "title": "Chunk",
+  "description": "切片级记录。正文 text 与定位区间必须精确（SEA-007），embed_text 为检索文本且允许因超长单行被截断（DAT-014a）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "chunk_id",
+    "document_id",
+    "revision_id",
+    "snapshot_id",
+    "repo_path",
+    "file_path",
+    "chunk_index",
+    "heading_path",
+    "text",
+    "embed_text",
+    "content_hash",
+    "chars",
+    "language",
+    "chunking_profile_version"
+  ],
+  "allOf": [
+    {
+      "description": "定位信息必须至少具备行区间或页区间之一，否则无法满足 SEA-007",
+      "anyOf": [
+        { "required": ["line_start", "line_end"] },
+        { "required": ["page_start", "page_end"] }
+      ]
+    }
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "chunk_id": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "document_id": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "revision_id": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "snapshot_id": { "type": "string", "minLength": 1 },
+    "repo_path": { "type": "string", "minLength": 1 },
+    "file_path": { "type": "string", "minLength": 1 },
+    "commit": { "type": ["string", "null"] },
+    "content_digest": { "type": ["string", "null"] },
+    "chunk_index": { "type": "integer", "minimum": 0 },
+    "heading_path": { "type": "array", "items": { "type": "string" } },
+    "section_title": { "type": ["string", "null"] },
+    "section_level": { "type": ["integer", "null"], "minimum": 0 },
+    "section_attribution": {
+      "type": ["string", "null"],
+      "enum": ["bookmark_text_match", "page_start", "none", null],
+      "description": "PDF 专用：章节归属方式。PDF 书签只能定位到页，不得声称精确到行（DAT-022）"
+    },
+    "text": { "type": "string" },
+    "embed_text": { "type": "string" },
+    "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "chars": { "type": "integer", "minimum": 0 },
+    "line_start": { "type": ["integer", "null"], "minimum": 1 },
+    "line_end": { "type": ["integer", "null"], "minimum": 1 },
+    "page_start": { "type": ["integer", "null"], "minimum": 1 },
+    "page_end": { "type": ["integer", "null"], "minimum": 1 },
+    "page_label_start": { "type": ["string", "null"] },
+    "page_label_end": { "type": ["string", "null"] },
+    "locator": { "type": ["string", "null"] },
+    "printed_locator": {
+      "type": ["string", "null"],
+      "description": "PDF 印刷页码。与物理页序号常不相等，二者必须同时记录（DAT-021）"
+    },
+    "block_kinds": { "type": "array", "items": { "type": "string" } },
+    "code_langs": { "type": "array", "items": { "type": "string" } },
+    "oversized": { "type": "boolean" },
+    "atomic_split": { "type": "boolean" },
+    "embed_truncated": { "type": "boolean" },
+    "front_matter": { "type": "boolean" },
+    "overlap_from_chunk_index": { "type": ["integer", "null"] },
+    "language": { "type": "string", "enum": ["zh-CN", "en", "unknown"] },
+    "authority_level": { "type": ["string", "null"], "enum": ["A", "B", "C", "D", "E", "G", "X", null] },
+    "corpus_dialect": { "type": ["string", "null"] },
+    "lifecycle_state": { "type": ["string", "null"] },
+    "arkts_language_version": { "type": ["string", "null"] },
+    "source_format": { "type": ["string", "null"] },
+    "chunking_profile_version": { "type": "string" },
+    "snapshot_url": { "type": ["string", "null"] }
+  }
+}

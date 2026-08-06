@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "script_version": "1.0.0",
+  "run_id": "20260805_172859",
+  "root": "d:\\Wiki\\data",
+  "started_at": "2026-08-05T17:28:59+08:00",
+  "finished_at": "2026-08-05T17:30:56+08:00",
+  "walk_seconds": 43.7,
+  "git_seconds": 72.6,
+  "hash_mode": "quick",
+  "read_only_method": {
+    "walk": "os.scandir(follow_symlinks=False); 符号链接与 junction 不跟随",
+    "git": "git --no-optional-locks -c gc.auto=0 -c core.fsmonitor=false，仅只读子命令白名单",
+    "allowed_git_subcommands": [
+      "config",
+      "count-objects",
+      "for-each-ref",
+      "rev-parse",
+      "show",
+      "status",
+      "symbolic-ref"
+    ],
+    "status_untracked_mode": "normal"
+  },
+  "repositories": {
+    "discovered": 950,
+    "inspected": 950,
+    "head_valid": 950,
+    "head_invalid": 0,
+    "dirty": 5,
+    "dirty_unknown": 0,
+    "bare": 0,
+    "nested": 0,
+    "with_errors": 0
+  },
+  "corpus": {
+    "content_total": {
+      "files": 488926,
+      "bytes": 34206837579,
+      "gib": 31.8576,
+      "by_category": {
+        "archive": 76,
+        "d_ets": 706,
+        "d_ts": 5728,
+        "ets": 91757,
+        "font": 108,
+        "hml_css": 3379,
+        "html": 2298,
+        "image": 78687,
+        "js": 21828,
+        "json": 60296,
+        "json5": 45225,
+        "md": 23032,
+        "media": 769,
+        "native": 51610,
+        "other": 47299,
+        "pdf": 16,
+        "py": 403,
+        "static_d_ets": 661,
+        "ts": 40863,
+        "tsx": 333,
+        "txt": 13780,
+        "yaml": 72
+      },
+      "top_extensions": {
+        ".ets": 93124,
+        ".json": 60296,
+        ".png": 54685,
+        ".ts": 46591,
+        ".json5": 45225,
+        ".cpp": 24385,
+        ".md": 23032,
+        ".js": 21767,
+        ".h": 15078,
+        ".txt": 13780,
+        ".symbols": 11721,
+        ".types": 11721,
+        "<none>": 11136,
+        ".svg": 9646,
+        ".hpp": 6745,
+        ".gif": 6110,
+        ".jpg": 5078,
+        ".gn": 5006,
+        ".inl": 3146,
+        ".html": 2296,
+        ".webp": 1866,
+        ".bat": 1761,
+        ".css": 1739,
+        ".p7b": 1718,
+        ".hml": 1640,
+        ".jpeg": 1211,
+        ".map": 939,
+        ".xml": 853,
+        ".java": 587,
+        ".mp4": 467
+      },
+      "content_digest": "8e8fdeb60e073c2408e5be8e7f067caeba52977b41a828d17f82fda8035539d1"
+    },
+    "in_repositories": {
+      "files": 488901,
+      "bytes": 33870727051
+    },
+    "outside_repositories": {
+      "files": 7,
+      "bytes": 333533512,
+      "gib": 0.3106,
+      "by_category": {
+        "archive": 3,
+        "pdf": 4
+      },
+      "top_extensions": {
+        ".pdf": 4,
+        ".bundle": 3
+      },
+      "content_digest": "b076a53dbf6e101791cbf7d50053855ad00d19188edb1959a7f6fe23a94195bd"
+    },
+    "audit_metadata": {
+      "files": 18,
+      "bytes": 2577016,
+      "gib": 0.0024,
+      "by_category": {
+        "json": 8,
+        "other": 10
+      },
+      "top_extensions": {
+        ".jsonl": 10,
+        ".json": 8
+      },
+      "content_digest": "e6715034e4745aef27a99e9a7d7abb3466dcbff1f00e16d3e79f49520f4f911e"
+    },
+    "git_objects": {
+      "files": 28616,
+      "bytes": 25132381382,
+      "gib": 23.4064
+    },
+    "grand_total_bytes": 59339218961,
+    "grand_total_gib": 55.264,
+    "srs_reconciliation": {
+      "note": "SRS §3.1 口径 = 排除 .git 与审计元数据目录后的可见文件；ArkTS/TS = 后缀为 .ets 或 .ts 的全部文件（含 .d.ts / .d.ets / .static.d.ets，不含 .tsx）。",
+      "visible_files_excluding_audit_metadata": 488908,
+      "visible_bytes_excluding_audit_metadata": 34204260563,
+      "visible_gib_excluding_audit_metadata": 31.8552,
+      "arkts_ts_files": 139715,
+      "markdown_files": 23032,
+      "json5_files": 45225,
+      "pdf_files": 16,
+      "declaration_files": {
+        "d_ts": 5728,
+        "d_ets": 706,
+        "static_d_ets": 661
+      }
+    }
+  },
+  "groups": {
+    "level1": {
+      "candidate": {
+        "repos": 1,
+        "head_valid": 1,
+        "dirty": 1,
+        "files": 977,
+        "bytes": 246367784
+      },
+      "official": {
+        "repos": 949,
+        "head_valid": 949,
+        "dirty": 4,
+        "files": 487924,
+        "bytes": 33624359267
+      }
+    },
+    "level2": {
+      "candidate/arkui_architecture_gitcode": {
+        "repos": 1,
+        "head_valid": 1,
+        "dirty": 1,
+        "files": 977,
+        "bytes": 246367784
+      },
+      "official/arkui_x_gitcode": {
+        "repos": 2,
+        "head_valid": 2,
+        "dirty": 0,
+        "files": 14572,
+        "bytes": 1150809615
+      },
+      "official/community_github": {
+        "repos": 7,
+        "head_valid": 7,
+        "dirty": 0,
+        "files": 2291,
+        "bytes": 37488130
+      },
+      "official/harmonyos_cases_gitee": {
+        "repos": 1,
+        "head_valid": 1,
+        "dirty": 0,
+        "files": 8118,
+        "bytes": 724888502
+      },
+      "official/harmonyos_codelabs_gitee": {
+        "repos": 155,
+        "head_valid": 155,
+        "dirty": 0,
+        "files": 15342,
+        "bytes": 3572014587
+      },
+      "official/harmonyos_samples_gitcode": {
+        "repos": 482,
+        "head_valid": 482,
+        "dirty": 0,
+        "files": 91040,
+        "bytes": 12959654121
+      },
+      "official/harmonyos_samples_gitee": {
+        "repos": 273,
+        "head_valid": 273,
+        "dirty": 0,
+        "files": 48679,
+        "bytes": 6907365532
+      },
+      "official/openharmony": {
+        "repos": 1,
+        "head_valid": 1,
+        "dirty": 0,
+        "files": 34397,
+        "bytes": 1714033254
+      },
+      "official/openharmony_gitcode": {
+        "repos": 27,
+        "head_valid": 27,
+        "dirty": 3,
+        "files": 168763,
+        "bytes": 4869451662
+      },
+      "official/openharmony_github": {
+        "repos": 1,
+        "head_valid": 1,
+        "dirty": 1,
+        "files": 104722,
+        "bytes": 1688653864
+      }
+    }
+  },
+  "scan_errors": [],
+  "skipped_reparse_points": [],
+  "environment": {
+    "python": "3.14.6",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "git": "git version 2.55.0.windows.1"
+  }
+}

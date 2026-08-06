@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "script_version": "1.0.0",
+  "run_id": "20260805_172859",
+  "generated_at": "2026-08-05T17:30:56+08:00",
+  "root": "d:\\Wiki\\data",
+  "arguments": {
+    "root": "d:\\Wiki\\data",
+    "out": "d:\\Wiki\\baseline",
+    "run_id": null,
+    "hash_mode": "quick",
+    "file_manifest": false,
+    "workers": 12,
+    "timeout": 120,
+    "status_timeout": 600,
+    "untracked": "normal",
+    "limit": 0
+  },
+  "outputs": {
+    "repos.jsonl": "c163f4b7c56194ec3ce8a447fa392d582bbc3d7ceff6696e30e5c6e54c328fc5",
+    "inventory.json": "92161304f136166a99dc6b1651b901e8e2541fb7d0c1e81108ea50bb7c7033a3"
+  },
+  "baseline_digest": "9b4d8f11db7f62a81a96a4a2cca09b347ababdea914d8c7fa087c4fb493a19c1",
+  "corpus_content_digest": "8e8fdeb60e073c2408e5be8e7f067caeba52977b41a828d17f82fda8035539d1"
+}

@@ -1,0 +1,14 @@
+{
+  "name": "arkts-wiki-arkts-parser",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ArkTS/TypeScript 常驻语法解析服务（ADR-002）：stdin/stdout JSON-lines 协议，供 Python 摄取层调用",
+  "main": "server.mjs",
+  "scripts": {
+    "serve": "node server.mjs"
+  },
+  "dependencies": {
+    "typescript": "^5.9.2"
+  }
+}

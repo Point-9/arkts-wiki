@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "script_version": "1.0.0",
+  "generated_at": "2026-08-05T17:40:02+08:00",
+  "data_root": "D:\\Wiki\\data",
+  "source_evidence": {
+    "five_markdown_categories": {
+      "plan_path": "data/_download_metadata/prune_five_markdown_categories_20260805_140735/prune_plan.json",
+      "plan_sha256": "3198db41e152fea0718076ca636478cc25e0414f2ba28d7a259c0b57bfb3cd0c",
+      "execution_path": "data/_download_metadata/prune_five_markdown_categories_20260805_140735/prune_execution.json",
+      "execution_sha256": "a266eb9d1fc428316a61551f69b643a2636fc3011d0242fc0f78d93257573012"
+    },
+    "legacy_fa_js_docs": {
+      "plan_path": "data/_download_metadata/prune_legacy_fa_js_docs_20260805_121629/prune_plan.json",
+      "plan_sha256": "1603c6890a7d250270e43020ecad227ded0e430eb13ca366950f439ed4f42bc4",
+      "execution_path": "data/_download_metadata/prune_legacy_fa_js_docs_20260805_121629/prune_execution.json",
+      "execution_sha256": "4a0447c85d52e6b9f31ab4bb3f1697bea76eb6741c5721b1f249e80c942afc5a"
+    },
+    "repositories": {
+      "plan_path": "data/_download_metadata/prune_20260805_114030/prune_plan.json",
+      "plan_sha256": "83884d1bea18dab83bea53200a419371fb273163367ca5f51136024eff3245ad",
+      "execution_path": "data/_download_metadata/prune_20260805_114030/prune_execution.json",
+      "execution_sha256": "794e16aea4045fe5996cd23378e0836740828f8f45f8104bb9c211d83053551b"
+    }
+  },
+  "counts": {
+    "exclusions_total": 2681,
+    "exclusions_repository_scope": 137,
+    "exclusions_document_scope": 2544,
+    "dedup_clusters": 127,
+    "by_rule": {
+      "delete_explicit_legacy_sample_repository": 1,
+      "delete_explicit_stopped_maintenance_history_sources": 3,
+      "delete_failed_download_partials": 6,
+      "duplicate_repository": 127,
+      "five_markdown_categories": 2438,
+      "legacy_fa_js_docs": 106
+    }
+  },
+  "reconciliation": {
+    "duplicate_repository_clusters": {
+      "actual": 127,
+      "expected": 127,
+      "match": true
+    },
+    "document_exclusions": {
+      "actual": 2544,
+      "expected": 2544,
+      "match": true
+    },
+    "duplicate_exclusion_ids": 0
+  },
+  "outputs": {
+    "exclusions.jsonl": "f49d02c26d82f279f4e85a5b5c46a83560dfb1420391ec89b6d81d3b278cc6d0",
+    "dedup_clusters.jsonl": "ce811c9780d8aac47ca6f7434c20f1c01930714e29936c15f87de1fb7ec60507"
+  }
+}

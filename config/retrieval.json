@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "retrieval_profile_version": "retrieval-0.2.0-m0",
+  "frozen_at": "2026-08-06",
+  "description": "M0 检索配置与最低相关阈值（SEA-003 / SEA-009 / SEA-010 / SEA-011）。变更必须提升版本并重跑评测集。",
+  "channels": {
+    "keyword": {
+      "enabled": true,
+      "backend": "sqlite-fts5-trigram",
+      "note": "trigram 的 MATCH 为子串匹配，查询必须按词拆为多个短语并以 AND 组合，单词长度不足 3 字符时丢弃",
+      "known_defect": {
+        "id": "SEA-005/SEA-015 两字中文词项丢失",
+        "description": "trigram 无法匹配长度不足 3 的串，而汉语常用词大量为两字。实测 M0 评测集关键词用例共 82 个词项，被丢弃 28 个（34%）。scn-002「Navigation 页面 跳转 传参」与 scn-004「Grid 网格 拖拽 排序」的中文词项全部丢失，查询退化为只搜英文组件名。",
+        "secondary_impact": "SEA-009 阈值使用同一套词项，覆盖率只在幸存词项上计算而虚高，使阈值对中文查询形同虚设。",
+        "resolution": "需 SEA-015 的中文分词器与自定义词典，在 trigram 后端上无法绕过，归属 P5 OpenSearch 分析器。"
+      }
+    },
+    "symbol": {
+      "enabled": true,
+      "match_order": ["exact_name", "exact_qualified_name", "prefix_name"],
+      "tie_breakers": ["authority_level", "symbol_confidence", "api_level_desc"],
+      "note": "精确符号匹配优先于前缀匹配（REF-002）"
+    },
+    "semantic": {
+      "enabled": false,
+      "blocked_by": "DEC-005 嵌入模型未确定",
+      "note": "语义通道缺失会直接影响 SCN-001 的自然语言场景查询，M0 分数不代表最终能力"
+    }
+  },
+  "default_result_count": 10,
+  "allowed_result_counts": [5, 10, 20],
+  "relevance_threshold": {
+    "rule": "min_term_coverage",
+    "min_term_coverage": 0.6,
+    "computed_on": "embed_text",
+    "definition": "查询中长度≥3 的词项在命中切片的索引文本 embed_text（含标题与标题路径）中出现的比例；低于阈值的结果不得进入主结果（SEA-009）",
+    "field_consistency_rule": "阈值必须在与索引一致的字段上计算。实测改在正文 text 上计算时，标题与标题路径命中的错误码类文档会被全部误剔（error_code 子类 Hit@3 从 1.0 降到 0.25）。",
+    "rationale": "BM25 原始分与查询长度强相关，不适合作为跨查询的绝对阈值；词项覆盖率与查询长度无关且可解释，同时可直接用于 SEA-011 的“为何命中”。",
+    "m1_requirement": "M1 必须替换为经过标注集校准的归一化相关性分数，并重新冻结阈值版本"
+  },
+  "ranking": {
+    "rule": "authority_band",
+    "enabled": true,
+    "authority_order": ["A", "B", "C", "D"],
+    "unknown_authority_rank": 9,
+    "definition": "主结果先按权威等级分档，档内保持召回通道的原始顺序（关键词通道为 BM25 升序）。",
+    "requirement": "SEA-010：当前正式官方资料默认高于旧版本、候选、实现证据和社区资料。",
+    "evidence": "摄入 arkui_specs_candidate（候选，权威 C）与 arkui_ace_engine_evidence（实现证据）后，纯 BM25 排序让 C 档文档压过官方文档，scenario_m0 的 Hit@3 从 0.9412 跌至 0.8235（scn-004、scn-009 前排被候选规范占据）。缺陷此前一直存在，只是未摄入低权威来源时不可见。",
+    "known_gap": "本档位只处理来源权威性。SCN-004 还要求综合方案完整性、版本适用性与结果多样性，均未实现。分档后仍未恢复的 scn-002 属于另一类缺陷，见 channels.keyword.known_defect。"
+  }
+}

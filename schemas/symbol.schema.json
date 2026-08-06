@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki/schemas/symbol.schema.json",
+  "title": "Symbol",
+  "description": "符号记录。声明文件为签名事实源（DAT-017）；工程代码走容错解析并降级标记（DAT-018）。重载签名必须各自独立入库（DAT-024）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "symbol_id",
+    "snapshot_id",
+    "repo_path",
+    "file_path",
+    "kind",
+    "name",
+    "line_start",
+    "line_end",
+    "extraction_mode",
+    "symbol_confidence"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "symbol_id": { "type": "string", "pattern": "^[0-9a-f]{24}$" },
+    "snapshot_id": { "type": "string", "minLength": 1 },
+    "repo_path": { "type": "string", "minLength": 1 },
+    "file_path": { "type": "string", "minLength": 1 },
+    "commit": { "type": ["string", "null"] },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "class", "interface", "enum", "enum_member", "namespace", "annotation",
+        "function", "method", "property", "type_alias", "variable",
+        "constructor", "getter", "setter", "call_signature", "construct_signature", "index_signature",
+        "component", "state_variable", "builder", "lifecycle"
+      ]
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "qualified_name": { "type": ["string", "null"] },
+    "parent_qualified_name": { "type": ["string", "null"] },
+    "parent": { "type": ["string", "null"] },
+    "signature": { "type": ["string", "null"] },
+    "description": { "type": ["string", "null"] },
+    "modifiers": { "type": "array", "items": { "type": "string" } },
+    "decorators": { "type": "array", "items": { "type": "string" } },
+    "line_start": { "type": "integer", "minimum": 1 },
+    "line_end": { "type": "integer", "minimum": 1 },
+    "since": {
+      "type": ["string", "null"],
+      "description": "原始 @since 取值。SDK 采用「版本 + 运行时形态」复合值，不得当作纯数字处理（DAT-016a）"
+    },
+    "since_parsed": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "raw": { "type": ["string", "null"] },
+        "version_text": { "type": ["string", "null"] },
+        "version_scheme": { "type": ["string", "null"], "enum": ["api_level", "semver", "unparsed", null] },
+        "api_level": { "type": ["integer", "null"] },
+        "runtime_flavor": { "type": ["string", "null"], "enum": ["dynamic", "dynamiconly", "static", "staticonly", null] }
+      }
+    },
+    "api_level": { "type": ["integer", "null"] },
+    "runtime_flavor": { "type": ["string", "null"], "enum": ["dynamic", "dynamiconly", "static", "staticonly", null] },
+    "deprecated_since": { "type": ["string", "null"] },
+    "deprecated_parsed": { "type": ["object", "null"], "additionalProperties": true },
+    "use_instead": { "type": ["string", "null"] },
+    "syscap": { "type": ["string", "null"] },
+    "is_system_api": { "type": "boolean" },
+    "is_crossplatform": { "type": "boolean" },
+    "is_atomicservice": { "type": "boolean" },
+    "is_form": { "type": "boolean" },
+    "is_entry": { "type": "boolean" },
+    "is_component_v2": { "type": "boolean" },
+    "is_reusable": { "type": "boolean" },
+    "arkts_tag": { "type": ["string", "null"] },
+    "arkts_language_version": { "type": ["string", "null"], "enum": ["1.1", "1.2", "both", "unknown", null] },
+    "arkts_language_version_evidence": {
+      "type": ["string", "null"],
+      "enum": ["since_runtime_flavor", "declaration_filename", null],
+      "description": "语言版本优先由 @since 的运行时形态确定，扩展名仅作降级依据（DAT-016b）"
+    },
+    "version_status": {
+      "type": ["string", "null"],
+      "enum": ["explicit", "explicit_unparsed", "source_inferred", "content_inferred", "unknown", null]
+    },
+    "version_evidence": { "type": ["object", "null"], "additionalProperties": true },
+    "jsdoc_tags": { "type": ["object", "null"], "additionalProperties": true },
+    "jsdoc_raw": { "type": ["array", "null"], "items": { "type": "object", "additionalProperties": true } },
+    "extraction_mode": {
+      "type": "string",
+      "enum": ["declaration", "tolerant_ast_clean", "tolerant_ast", "pattern"],
+      "description": "降级抽取的符号不得作为精确符号匹配依据，也不得声称为官方签名（DAT-018）"
+    },
+    "symbol_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "file_has_parse_diagnostics": { "type": "boolean" },
+    "syntax_neutralization": { "type": ["object", "null"], "additionalProperties": true },
+    "authority_level": { "type": ["string", "null"], "enum": ["A", "B", "C", "D", "E", "G", "X", null] },
+    "corpus_dialect": { "type": ["string", "null"] },
+    "snapshot_url": { "type": ["string", "null"] },
+    "upstream_url": { "type": ["string", "null"] }
+  }
+}

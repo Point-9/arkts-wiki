@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "rules_version": "ingest-1.0.0",
+  "frozen_at": "2026-08-05",
+  "description": "摄取阶段的正文范围规则，对应 SCP-007/008/009 与 DAT-002。规则变更必须提升 rules_version 并触发受影响范围重建（GIT-005）。",
+  "deny_path_globs": [
+    "**/.git/**",
+    "**/node_modules/**",
+    "**/oh_modules/**",
+    "**/build/**",
+    "**/.hvigor/**",
+    "**/.cxx/**",
+    "**/dist/**",
+    "**/out/**",
+    "**/.idea/**",
+    "**/.vscode/**",
+    "**/__pycache__/**",
+    "**/*.min.js",
+    "**/*.map"
+  ],
+  "deny_path_reasons": {
+    "**/.git/**": "版本控制内部目录",
+    "**/node_modules/**": "依赖副本",
+    "**/oh_modules/**": "依赖副本",
+    "**/build/**": "构建产物",
+    "**/.hvigor/**": "构建缓存",
+    "**/.cxx/**": "构建缓存",
+    "**/dist/**": "构建产物",
+    "**/out/**": "构建产物",
+    "**/.idea/**": "IDE 配置",
+    "**/.vscode/**": "IDE 配置",
+    "**/__pycache__/**": "缓存",
+    "**/*.min.js": "压缩产物",
+    "**/*.map": "source map 产物"
+  },
+  "ingest_categories": {
+    "md": "document",
+    "pdf": "document",
+    "d_ts": "declaration",
+    "d_ets": "declaration",
+    "static_d_ets": "declaration",
+    "ets": "source",
+    "ts": "source",
+    "json5": "config"
+  },
+  "binary_categories": ["image", "media", "font", "archive", "pdf"],
+  "config_filename_allowlist": [
+    "module.json5",
+    "app.json5",
+    "build-profile.json5",
+    "oh-package.json5",
+    "oh-package-lock.json5",
+    "hvigorfile.json5",
+    "code-linter.json5"
+  ],
+  "max_file_bytes": 8388608,
+  "max_file_bytes_note": "超过上限的文件进入失败/人工处理清单，不静默丢弃（DAT-010）",
+  "notes": [
+    "JSON5 默认作为工程配置上下文关联，不单独成为正文页面（DAT-006）。",
+    "config_filename_allowlist 之外的 json5 仍会摄取，但标记 config_role=other，便于排序降权。",
+    "PDF 属于二进制，但需要解析文本，因此同时出现在 ingest_categories 与 binary_categories。"
+  ]
+}

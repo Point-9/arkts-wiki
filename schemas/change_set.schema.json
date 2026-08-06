@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki/schemas/change_set.schema.json",
+  "title": "ChangeSet",
+  "description": "L1 同步层到 L2 摄取层的契约（ARCHITECTURE.md §3.1）。变更类型只允许 A/M/D，重命名一律展开为删除加新增，语义保存在 rename_relations（DAT-004 / rename-policy-2.0.0）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repo_path",
+    "source_id",
+    "new_commit",
+    "trigger",
+    "rules_fingerprint",
+    "changes",
+    "rename_relations",
+    "stats"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "repo_path": { "type": "string", "minLength": 1 },
+    "source_id": { "type": "string", "minLength": 1 },
+    "old_commit": {
+      "type": ["string", "null"],
+      "description": "首次同步为 null；否则为上一次发布所基于的提交，由 refs/wiki/prev 固定保留（ADR-007）"
+    },
+    "new_commit": { "type": "string", "minLength": 7 },
+    "trigger": { "type": "string", "enum": ["manual", "scheduled", "webhook", "initial", "rules_changed"] },
+    "rules_fingerprint": {
+      "type": "string",
+      "minLength": 8,
+      "description": "配置集合指纹。仅当 commit 与该指纹均未变化时才允许无变化短路（GIT-005）"
+    },
+    "history_complete": {
+      "type": ["boolean", "null"],
+      "description": "来源是否具备完整历史。浅克隆可支撑增量差异，但不满足 GIT-011 历史回退检测（GAP-005）"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "path"],
+        "properties": {
+          "status": { "type": "string", "enum": ["A", "M", "D"] },
+          "path": { "type": "string", "minLength": 1 },
+          "old_blob": { "type": ["string", "null"] },
+          "new_blob": { "type": ["string", "null"] },
+          "size": { "type": ["integer", "null"], "minimum": 0 },
+          "derived_from": { "type": ["string", "null"], "enum": ["rename_expanded", null] }
+        }
+      }
+    },
+    "rename_relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_path", "target_path", "similarity", "same_directory", "confidence"],
+        "properties": {
+          "source_path": { "type": "string" },
+          "target_path": { "type": "string" },
+          "similarity": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "same_directory": { "type": "boolean" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["added", "modified", "deleted", "renamed"],
+      "properties": {
+        "added": { "type": "integer", "minimum": 0 },
+        "modified": { "type": "integer", "minimum": 0 },
+        "deleted": { "type": "integer", "minimum": 0 },
+        "renamed": { "type": "integer", "minimum": 0 },
+        "unchanged": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "created_at": { "type": ["string", "null"] }
+  }
+}

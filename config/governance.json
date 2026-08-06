@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "governance_profile_version": "governance-0.1.0-m0",
+  "frozen_at": "2026-08-06",
+  "description": "治理策略：授权闸门与审核门槛（LIC-001~LIC-005）。授权决策本身存放在知识库的 license_policies 表，由 AdminService 写入；本文件只配置检索期如何执行这些决策。",
+  "license_gate": {
+    "enabled": false,
+    "allowed_statuses": ["approved"],
+    "requirement": "LIC-002：pending 默认只进入隔离区和元数据目录，不进入正式搜索或 AI 全文上下文。",
+    "null_handling": "未登记决策（NULL）不属于任何白名单，因此闸门开启时一律拒绝。这是有意的默认拒绝：把「尚未审批」当作「已批准」会让未授权内容以静默方式进入检索。",
+    "m0_state": "当前 11 个来源仓库的 license_status 与 license_spdx 全为 NULL，即尚未录入任何授权决策。授权是法务判断，系统不得自行填写 approved。",
+    "m0_disabled_reason": "闸门在录入决策之前开启会使检索返回空集，令 M0 管线无法验证。因此 M0 暂以关闭状态运行，并在评测与发布报告中显式记录该状态。",
+    "enable_precondition": "管理员通过 AdminService.decide_license 逐仓库登记授权（含 SPDX、决策人、允许用途、理由），再运行 apply_license_decisions 投影，然后将本开关置为 true。",
+    "exit_criteria": "M1 发布前 MUST 置为 true；带 NULL 授权状态的内容不得进入对外可见的检索结果。"
+  },
+  "review_gate": {
+    "enabled": false,
+    "note": "人工审核状态（review_status）当前全为 NULL，尚未启动人工审核流程。启用条件与授权闸门同理。"
+  }
+}

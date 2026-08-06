@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "chunking_profile_version": "chunk-md-1.2.1",
+  "frozen_at": "2026-08-05",
+  "description": "Markdown 切片规范，对应 DAT-014 与 DAT-015。变更本文件必须提升 chunking_profile_version，并触发受影响范围重建与评测集重跑。",
+  "unit": "heading_section",
+  "target_max_chars": 1800,
+  "hard_max_chars": 4000,
+  "min_chars": 200,
+  "overlap_chars": 150,
+  "atomic_hard_cap_chars": 6000,
+  "embed_text_max_chars": 6800,
+  "atomic_block_kinds": ["code_fence", "table", "html"],
+  "rules": {
+    "atomic_blocks": "代码块、表格与 HTML 块不得被截断；单块超过 hard_max_chars 但不超 atomic_hard_cap_chars 时整块独立成片并标记 oversized。",
+    "atomic_overflow": "单块超过 atomic_hard_cap_chars 时必须按结构边界切分并标记 atomic_split：表格按行切分并在每段重复表头，代码块按行切分并为每段补齐围栏，从而每段仍为完整可渲染结构；任何单行不得被截断。",
+    "packing": "同一标题节内按块贪心装填至 target_max_chars；当前缓冲区不足 min_chars 时不得提前切断，以免产生被孤立的短标签块。",
+    "merge_small": "节内末片小于 min_chars 且与前片合并后不超过 hard_max_chars 时合并。整节内容本身就很短（如 FAQ 答案）时保留，其问题由标题路径携带。",
+    "overlap": "重叠只作用于检索文本 embed_text，正文 text 与行号区间保持精确，保证 SEA-007 的定位可用性。",
+    "heading_context": "embed_text 前置标题路径，使脱离上下文的切片仍可被正确召回。",
+    "chunk_id": "sha256(document_id, heading_path, chunk_index, normalized_text_hash) 前 24 位，内容不变则 ID 不变。",
+    "empty_document": "无可索引正文的文档（例如只有标题的存根）归入 empty_documents 并排除发布，不计为解析失败。",
+    "embed_truncation": "embed_text_max_chars 必须大于 atomic_hard_cap_chars 加标题与重叠开销，使截断只在单行本身超过原子上限时发生（如 api-diff 中单行达十万字符的表格行）。此时保留完整 text 与行号，仅截断检索文本 embed_text 并标记 embed_truncated，正文展示与来源定位不受影响。嵌入阶段另行应用模型自身的 token 上限并单独记录。"
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "set_id": "m0",
+  "frozen_at": "2026-08-05",
+  "description": "M0 技术验证冻结来源集合，对应 ARKTS_WIKI_SRS.md 附录 E.1。每条来源必须映射到管理员批准的 仓库 + ref + 路径规则 → 权威等级。",
+  "git_sources": [
+    {
+      "id": "openharmony_docs",
+      "repo_path": "official/openharmony_gitcode/docs",
+      "authority_level": "A",
+      "corpus_dialect": "openharmony",
+      "purpose": "Markdown 解析、中英翻译关系、目录版本推断",
+      "path_scopes": [
+        "zh-cn/application-dev/quick-start/**",
+        "zh-cn/application-dev/ui/**",
+        "zh-cn/application-dev/reference/**",
+        "zh-cn/application-dev/arkts-utils/**",
+        "zh-cn/application-dev/performance/**",
+        "zh-cn/application-dev/faqs/**",
+        "zh-cn/release-notes/**",
+        "en/application-dev/quick-start/**",
+        "en/application-dev/ui/**",
+        "en/application-dev/reference/**",
+        "en/application-dev/arkts-utils/**",
+        "en/application-dev/performance/**",
+        "en/application-dev/faqs/**"
+      ]
+    },
+    {
+      "id": "openharmony_interface_sdk_js",
+      "repo_path": "official/openharmony_gitcode/interface_sdk-js",
+      "authority_level": "A",
+      "corpus_dialect": "openharmony",
+      "purpose": "声明文件符号抽取、@since 版本证据、ArkTS 1.1/1.2 双声明",
+      "path_scopes": [
+        "api/arkui/**",
+        "api/@ohos.arkui.*",
+        "api/@ohos.arkui.advanced.*",
+        "api/@ohos.atomicservice.*",
+        "api/@ohos.router.*",
+        "api/@ohos.promptAction.*",
+        "api/@ohos.animator.*",
+        "api/@ohos.curves.*",
+        "api/@ohos.matrix4.*",
+        "api/@ohos.mediaquery.*",
+        "arkts/**",
+        "kits/**"
+      ]
+    },
+    {
+      "id": "arkui_specs_candidate",
+      "repo_path": "candidate/arkui_architecture_gitcode/arkui-specs",
+      "authority_level": "C",
+      "corpus_dialect": "openharmony",
+      "purpose": "候选规范标记与检索降权验证",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "arkui_ace_engine_evidence",
+      "repo_path": "official/openharmony_gitcode/arkui_ace_engine",
+      "authority_level": "D",
+      "corpus_dialect": "openharmony",
+      "purpose": "D 级实现证据的降权与排序验收，仅纳入排序验收所需最小样本",
+      "path_scopes": ["frameworks/core/components_ng/pattern/**/*.md", "README*.md"]
+    },
+    {
+      "id": "sample_component_collection",
+      "repo_path": "official/harmonyos_samples_gitcode/component-collection",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": ".ets 解析降级、组件示例关系",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "sample_navigation_router",
+      "repo_path": "official/harmonyos_samples_gitcode/navigation-router",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": "导航场景与工程配置关系",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "sample_animation_collection",
+      "repo_path": "official/harmonyos_samples_gitcode/animation-collection",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": "动画场景样例",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "sample_component_reuse",
+      "repo_path": "official/harmonyos_samples_gitcode/component-reuse",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": "性能与复用场景样例",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "codelab_flex_layout",
+      "repo_path": "official/harmonyos_codelabs_gitee/FlexLayout",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": "说明文档—项目—代码—配置关系",
+      "path_scopes": ["**"]
+    },
+    {
+      "id": "codelab_animation",
+      "repo_path": "official/harmonyos_codelabs_gitee/Animation",
+      "authority_level": "B",
+      "corpus_dialect": "harmonyos",
+      "purpose": "说明文档—项目—代码—配置关系",
+      "path_scopes": ["**"]
+    }
+  ],
+  "file_sources": [
+    {
+      "id": "arkts_specification_pdf",
+      "root_path": "official/arkts_specification/1.2.0-alpha-20250307",
+      "authority_level": "A",
+      "lifecycle_state": "experimental",
+      "arkts_language_version": "1.2",
+      "corpus_dialect": "openharmony",
+      "purpose": "PDF 章节与页码定位；GAP-002 要求标记为预发布，不得表述为已生效正式规范",
+      "path_scopes": ["*.pdf"]
+    }
+  ]
+}

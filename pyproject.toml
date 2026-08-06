@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arkts-wiki"
+version = "0.1.0"
+description = "面向 ArkTS/ArkUI 开发者的可检索、可追溯知识库系统"
+requires-python = ">=3.12"
+dependencies = [
+    "pypdf>=6.0",
+    "json5>=0.9",
+    "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+arkts-wiki-ingest = "arkts_wiki.cli.ingest:main"
+arkts-wiki-evaluate = "arkts_wiki.cli.evaluate:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# 无需安装即可导入 src 下的包，避免开发环境与运行环境不一致
+pythonpath = ["src"]
+testpaths = ["tests"]
+# basetemp 固定在工作区内：
+#   1. 系统 TEMP 下的 pytest-current 可能残留为无法删除的悬空符号链接，
+#      使 pytest 在 sessionfinish 阶段抛 PermissionError 并**恒定返回退出码 1**，
+#      导致「测试是否通过」无法再由退出码回答，真实失败会被掩盖；
+#   2. 回归用例会生成 GB 级临时库，落在工作区磁盘比系统盘更合适。
+# 注意：pytest 会在会话开始时清空该目录，因此必须是专用子目录，不可指向 work 本身。
+addopts = "-q --strict-markers --basetemp=work/pytest-tmp"
+markers = [
+    "regression: 依赖既有产物的回归校验，可能较慢",
+]
