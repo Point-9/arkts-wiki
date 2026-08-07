@@ -11,5 +11,3 @@
 - 版本化：源码、测试、配置、schema、基线清单、规则和设计文档。
 - 不版本化：data、work、sync/mirrors、数据库、上游仓库对象、缓存和依赖目录。
 - D:\Wiki\data 是只读证据区；D:\Wiki\work 是当前生成物与数据库工作区。
-
-本仓库与 Point-9/arkui_wiki 是两个不同项目，不得混用历史、代码或数据。
