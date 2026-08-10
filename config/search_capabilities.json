@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "search_capabilities_profile_version": "search-capabilities-0.1.0-m1",
+  "contract_version": "search-capabilities-1.0.0",
+  "frozen_at": "2026-08-07",
+  "description": "SEA-004 过滤能力登记表与平台适用性规则。能力声明的实测覆盖率由 L4 IndexBuilder 在构建时计算并冻结到 work/releases/<index_release_id>/capabilities.json；本文件只定义规则，不保存测量结果。",
+  "max_limit": 20,
+  "rerank_enabled": true,
+  "rerank_note": "P5 交付了版本化的确定性 FeatureReranker（见 config/retrieval.json 的 rerank 档案），因此对外声明 rerank_enabled=true、主结果 rerank_score 非空。它不是学习得到的模型：当前只有机器构造的二值标注，在其上标定权重等于把过拟合固化进配置；权重是次序编码，SEA-010 的权威分档仍为硬约束。cross-encoder 留作后续可替换实现。",
+  "platform_applicability": {
+    "rule_version": "platform-applicability-1.0.0",
+    "vocabulary": ["harmonyos", "openharmony", "arkui_x", "unknown"],
+    "rationale": "P2 事实里没有目标平台字段，SEA-004 又要求 M1 必启用平台过滤。此处只从既有事实派生：管理员批准的仓库/路径分类规则优先，其次是 corpus_dialect，符号的 is_crossplatform 追加 arkui_x。repositories.platform 记录的是代码托管平台（gitcode/gitee/github），与目标平台无关，禁止参与推导。",
+    "resolution_order": ["repo_rules", "corpus_dialect", "crossplatform_augment"],
+    "dialect_map": {
+      "openharmony": ["openharmony"],
+      "harmonyos": ["harmonyos"],
+      "arkui_x": ["arkui_x"],
+      "community": []
+    },
+    "crossplatform_augment": ["arkui_x"],
+    "crossplatform_note": "符号的 @crossplatform 标记表示该 API 在 ArkUI-X 跨平台可用，是直接证据；syscap 表示设备系统能力要求而非目标平台，因此只记入推导依据，不参与平台判定。",
+    "repo_rules": [],
+    "unknown_value": "unknown",
+    "unknown_note": "无仓库规则、corpus_dialect 为空且无跨平台证据时判为 unknown。宁可显式未知，也不能默认填一个平台——后者会让平台过滤看起来生效而实际是编造。"
+  },
+  "filters": [
+    {
+      "field": "platform",
+      "tier": "core",
+      "operators": ["any_of"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "platform-applicability-1.0.0",
+      "applicable_when": "all",
+      "coverage_threshold": null,
+      "note": "SEA-004 七个核心过滤器不使用覆盖率闸门，覆盖统计仅作质量诊断。"
+    },
+    {
+      "field": "api_level",
+      "tier": "core",
+      "operators": ["range", "in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "api-level-applicability-1.0.0",
+      "applicable_when": "all",
+      "coverage_threshold": null
+    },
+    {
+      "field": "arkts_language_version",
+      "tier": "core",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "arkts-version-applicability-1.0.0",
+      "applicable_when": "all",
+      "coverage_threshold": null
+    },
+    {
+      "field": "language",
+      "tier": "core",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "language-applicability-1.0.0",
+      "applicable_when": "chunk_only",
+      "coverage_threshold": null,
+      "note": "符号记录没有自然语言属性，按版本化适用性规则判定为 not_applicable，不计入分母。"
+    },
+    {
+      "field": "doc_type",
+      "tier": "core",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "doc-type-applicability-1.0.0",
+      "applicable_when": "has_document",
+      "coverage_threshold": null
+    },
+    {
+      "field": "authority_level",
+      "tier": "core",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "authority-applicability-1.0.0",
+      "applicable_when": "all",
+      "coverage_threshold": null
+    },
+    {
+      "field": "lifecycle_state",
+      "tier": "core",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "lifecycle-applicability-1.0.0",
+      "applicable_when": "has_document",
+      "coverage_threshold": null
+    },
+    {
+      "field": "sdk_version",
+      "tier": "conditional",
+      "operators": ["in"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "sdk-applicability-1.0.0",
+      "applicable_when": "all",
+      "coverage_threshold": 0.95,
+      "note": "SDK 版本在 P2 事实中没有对应字段，覆盖率必然为 0，因此按 SEA-004 隐藏或禁用并登记缺口。不得因为「过滤器列在 UI 上」就声称它已生效。"
+    },
+    {
+      "field": "published_at",
+      "tier": "conditional",
+      "operators": ["range"],
+      "unknown_policy": "exclude_by_default_warn_on_include",
+      "applicability_rule_version": "published-at-applicability-1.0.0",
+      "applicable_when": "git_only",
+      "coverage_threshold": 0.95,
+      "note": "发布时间取 source_commit_committed_at；人工来源没有 commit 时间，按适用性规则排除出分母。"
+    }
+  ],
+  "license_gate_field": "license_status",
+  "license_gate_note": "授权闸门不是 SEA-004 的用户可选过滤维度，而是强制前置条件，因此不在 filters[] 中声明，也不允许调用方关闭。"
+}

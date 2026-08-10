@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki.internal/schemas/search_error-1.0.0.json",
+  "title": "SearchErrorResponse",
+  "description": "无法安全降级的不支持检索能力（SEA-017 / 附录 F）。可安全降级的情况必须返回成功响应并携带 degradation_notices[]；不得同时返回成功体与错误体。",
+  "schemaVersion": "search-error-contract-1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "error_code",
+    "http_status",
+    "message",
+    "unsupported_capabilities",
+    "request_id"
+  ],
+  "properties": {
+    "contract_version": { "const": "search-error-contract-1.0.0" },
+    "error_code": { "const": "unsupported_search_capability" },
+    "http_status": { "const": 422 },
+    "message": { "type": "string", "minLength": 1 },
+    "unsupported_capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "request_id": { "type": "string" }
+  }
+}

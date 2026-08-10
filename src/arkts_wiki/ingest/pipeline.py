@@ -57,6 +57,22 @@ _SECTION_FILES = {
     "configs": "configs.jsonl",
 }
 
+# MAN-007：人工文档使用独立命名空间，不得被 Git 同名路径覆盖。
+#
+# 文档身份是 h(repo_path, file_path)，只要没有来源占用该前缀，Git 语料就**不可能**
+# 生成与人工文档相同的标识。这条检查把"不会占用"从约定变成结构事实——
+# 靠约定的话，某天新增一个 repo_path 恰好落在前缀下，覆盖会静默发生。
+_MANUAL_PREFIX = "manual/"
+
+
+def _reject_manual_namespace(repo_path: str, source_id: object) -> None:
+    if repo_path == "manual" or repo_path.startswith(_MANUAL_PREFIX):
+        raise ValueError(
+            f"来源 {source_id!r} 的 repo_path {repo_path!r} 落在人工文档命名空间内；"
+            "MAN-007 要求人工文档不得被 Git 同名路径覆盖"
+        )
+
+
 
 @dataclass
 class PipelineResult:
@@ -226,6 +242,7 @@ class IngestPipeline:
             stage_root=self.stage_root,
         )
         repo_path = source.get("repo_path") or source["root_path"]
+        _reject_manual_namespace(repo_path, source.get("id"))
         snapshot = builder.build(source, reader, (document_exclusions or {}).get(repo_path, {}))
         ctx = ParseContext(
             snapshot=snapshot.meta,

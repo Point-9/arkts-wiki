@@ -1,0 +1,39 @@
+# P5 索引后端的本地 OpenSearch（DEC-009）。
+#
+# 单节点、关安全插件：这是**开发与评测用**的最小环境，不是生产部署描述。
+# 生产的多节点、TLS、认证与快照策略属于运维范畴，不在本仓库冻结。
+#
+#   docker compose -f docker-compose.opensearch.yml up -d
+#   python -m arkts_wiki.cli.release --db work/knowledge.db --work work opensearch --release <id>
+services:
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    container_name: arkts-wiki-opensearch
+    environment:
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+      # 关闭安全插件后集群走明文 HTTP。仅限本机开发；对外暴露端口即等同于无认证公开数据。
+      # 只给 DISABLE_SECURITY_PLUGIN：入口脚本会自己写入 plugins.security.disabled，
+      # 再用环境变量设置一次会撞成 "setting already set, saw [true] and [true]" 而启动失败。
+      - DISABLE_SECURITY_PLUGIN=true
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  opensearch-data:

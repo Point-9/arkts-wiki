@@ -16,19 +16,24 @@ from datetime import datetime, timezone
 
 from ..config import ConfigBundle
 from ..logging_setup import configure
-from ..index.backends import SqliteSearchBackend
-from ..service import SearchService
 from ..service import evaluation
+from .common import open_search_service
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="评测集回放（经服务层）")
     parser.add_argument("--config", default="config", help="规则配置目录")
     parser.add_argument("--db", default=os.path.join("work", "knowledge.db"))
+    parser.add_argument("--work", default="work", help="工作区根目录（发布资产所在处）")
     parser.add_argument("--eval-dir", default=os.path.join("config", "eval"))
     parser.add_argument("--out", default=os.path.join("work", "eval"))
     parser.add_argument("--release-id", default=None)
     parser.add_argument("--k", type=int, default=10)
+    parser.add_argument(
+        "--compare-rerank",
+        action="store_true",
+        help="同时回放一份关闭重排的对照（AC-SEA-05：重排后 nDCG 不得低于重排前）",
+    )
     parser.add_argument("--log", default=None)
     args = parser.parse_args(argv)
 
@@ -43,21 +48,34 @@ def main(argv: list[str] | None = None) -> int:
         print(f"评测集目录为空: {args.eval_dir}", file=sys.stderr)
         return 2
 
-    backend = SqliteSearchBackend(args.db, release_id=args.release_id)
-    try:
-        service = SearchService(
-            backend,
-            configs.retrieval.data,
-            governance_config=configs.governance.data,
+    service, backend = open_search_service(
+        db_path=args.db,
+        work_root=args.work,
+        configs=configs,
+        release_id=args.release_id,
+    )
+    baseline_service = None
+    baseline_backend = None
+    if args.compare_rerank:
+        baseline_service, baseline_backend = open_search_service(
+            db_path=args.db,
+            work_root=args.work,
+            configs=configs,
+            release_id=args.release_id,
+            rerank=False,
         )
+    try:
         report = evaluation.replay(
             service,
             cases,
             k=args.k,
             evidence_lookup=evaluation.sqlite_evidence_lookup(args.db),
+            baseline_service=baseline_service,
         )
     finally:
         backend.close()
+        if baseline_backend is not None:
+            baseline_backend.close()
 
     run_id = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
     report["run_id"] = run_id
@@ -71,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     report["eval_set_versions"] = {
         case.set_id: case.set_version for case in cases
     }
+    # 检索档案（分析器/融合/重排）必须进报告：不同档案下的分数不可直接相比。
+    report["retrieval_profiles"] = service.retrieval_profiles
     # 授权闸门状态必须进报告：关闭着闸门跑出的分数，
     # 与开启后的分数不可直接相比（LIC-002）。
     report["license_gate"] = configs.governance.data.get("license_gate", {})

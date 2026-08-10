@@ -12,10 +12,12 @@ from __future__ import annotations
 import pytest
 
 from arkts_wiki.errors import ConfigurationError
-from arkts_wiki.index.backends.base import SearchFilters
+from arkts_wiki.index.backends.base import OP_IN, RECALL_KEYWORD, FilterExpression
 from arkts_wiki.index.backends.sqlite import SqliteSearchBackend
 from arkts_wiki.knowledge.store import SqliteKnowledgeStore
 from arkts_wiki.service import AdminService, SearchService
+
+from tests.fakes.capabilities import fake_capabilities
 
 REPO = "official/demo_repo"
 
@@ -198,7 +200,15 @@ class TestLicenseGate:
 
     def _service(self, db_path, governance):
         backend = SqliteSearchBackend(db_path, release_id="gate-test")
-        return SearchService(backend, self.RETRIEVAL, governance_config=governance), backend
+        service = SearchService(
+            backend,
+            self.RETRIEVAL,
+            capabilities=fake_capabilities(
+                release_id="gate-test", channels=(RECALL_KEYWORD,)
+            ),
+            governance_config=governance,
+        )
+        return service, backend
 
     def test_gate_defaults_to_approved_only(self, tmp_path):
         service, backend = self._service(
@@ -235,21 +245,20 @@ class TestLicenseGate:
                 SearchService(
                     backend,
                     self.RETRIEVAL,
+                    capabilities=fake_capabilities(channels=(RECALL_KEYWORD,)),
                     governance_config={"license_gate": {"enabled": True}},
                 )
         finally:
             backend.close()
 
-    def test_empty_whitelist_filter_denies_everything(self, tmp_path):
-        """``IN ()`` 是非法 SQL；实现不得因此退化成不过滤。"""
-        backend = SqliteSearchBackend(str(_gate_db(tmp_path)), release_id="x")
-        try:
-            found = backend.keyword_search(
-                "授权 测试 文档", 10, SearchFilters(license_statuses=())
-            )
-            assert found == []
-        finally:
-            backend.close()
+    def test_empty_whitelist_filter_is_rejected_at_construction(self, tmp_path):
+        """``IN ()`` 是非法 SQL，实现不得因此退化成不过滤。
+
+        v2 把这一层防护前移到过滤表达式本身：空取值集既可以被读成
+        「什么都不允许」也可以被读成「不限制」，两种读法差得太远，不应存在。
+        """
+        with pytest.raises(ValueError, match="必须给出取值"):
+            FilterExpression("license_status", OP_IN, ())
 
 
 class TestSourceGap:
@@ -312,6 +321,7 @@ def _gate_db(tmp_path, *, approve: bool = True):
         {
             "chunk_id": f"chunk-{doc}",
             "document_id": doc,
+            "revision_id": f"rev-{doc}",
             "text": "授权 测试 文档 正文",
             "embed_text": "授权 测试 文档 正文",
             "snapshot_url": f"/c/{doc}",

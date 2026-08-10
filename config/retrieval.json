@@ -1,30 +1,55 @@
 {
   "schema_version": 1,
-  "retrieval_profile_version": "retrieval-0.2.0-m0",
-  "frozen_at": "2026-08-06",
-  "description": "M0 检索配置与最低相关阈值（SEA-003 / SEA-009 / SEA-010 / SEA-011）。变更必须提升版本并重跑评测集。",
+  "retrieval_profile_version": "retrieval-0.4.0-m1",
+  "frozen_at": "2026-08-07",
+  "description": "M1 检索配置：分析管线、最低相关阈值、跨通道融合与版本化重排（SEA-001 / SEA-003 / SEA-008 / SEA-009 / SEA-010 / SEA-011 / SEA-015）。变更必须提升版本并重跑评测集。",
+  "changes_since_0_2_0": {
+    "reason": "P4 收口通用检索契约（search-contract-2.0.0）。两处行为变更足以改变结果集合语义，因此提升次版本号并重新锁定评测基准。",
+    "sea_008_cluster_folding": "同一 dedup_cluster_id 在主结果中最多出现一次，被折叠的镜像/历史版本让位给下一条不同簇的结果；dedup_cluster_id 为空时按类型主键视为独立簇。",
+    "k_plus_one_probing": "附录 F 要求继续读取候选直到证明存在第 K+1 条可展示主结果或候选耗尽。因此排序作用于比 K 更大的已观测集合，权威分档得以把更靠后的 A 档内容提到前面。"
+  },
+  "changes_since_0_3_0": {
+    "reason": "P5 索引后端。SEA-015 的分析管线落地改变了召回集合，融合与重排改变了主结果次序，两者都必须重新锁定基准。",
+    "sea_015_analyzer": "关键词通道改用发布 sidecar 中的分析后倒排：中文分词 + 自定义词典、驼峰与下划线拆分保留原形、装饰器与包名整体保留。trigram 时代「丢弃长度不足 3 的词项」与「多短语 AND 组合」两条补偿规则一并取消，MATCH 改为 OR 组合并交由 BM25 与 SEA-009 阈值定夺。",
+    "threshold_semantics": "词项覆盖率由原文子串匹配改为已分析词项的集合包含。子串匹配会让查询词「表」命中「表单」，把不相关内容判成相关。",
+    "symbol_analyzed_tier": "符号通道在精确名/精确限定名/前缀三档之后新增「分析后词项匹配」档，使 text_input 能命中 TextInput（M0 已知缺陷 ref-010）。前三档语义不变，精确匹配仍然优先（REF-002）。",
+    "fusion_and_rerank": "新增 RRF 跨通道融合与确定性 FeatureReranker，主结果 rerank_score 非空。"
+  },
+  "analysis": {
+    "analyzer_profile_version": "analyzer-1.0.0-zh",
+    "dictionary": "config/term_dictionary.json",
+    "requirement": "SEA-015：索引期与查询期 MUST 使用同一版本化文本标准化管线。实现在 arkts_wiki.analysis，索引期由 IndexBuilder 调用、查询期由检索后端调用，二者共用同一个实例。",
+    "rebuild_rule": "分析器或词典版本变更 MUST 触发受影响派生检索索引重建并重跑评测集；不得据此重新摄取语料、重建 P2 知识事实或解冻 P3。"
+  },
   "channels": {
     "keyword": {
       "enabled": true,
-      "backend": "sqlite-fts5-trigram",
-      "note": "trigram 的 MATCH 为子串匹配，查询必须按词拆为多个短语并以 AND 组合，单词长度不足 3 字符时丢弃",
-      "known_defect": {
+      "backend": "sqlite-fts5-analyzed",
+      "match_combinator": "OR",
+      "note": "对发布 sidecar 中的分析后倒排做 OR 组合并由 BM25 排序；SEA-009 阈值负责剔除弱相关。",
+      "resolved_defect": {
         "id": "SEA-005/SEA-015 两字中文词项丢失",
-        "description": "trigram 无法匹配长度不足 3 的串，而汉语常用词大量为两字。实测 M0 评测集关键词用例共 82 个词项，被丢弃 28 个（34%）。scn-002「Navigation 页面 跳转 传参」与 scn-004「Grid 网格 拖拽 排序」的中文词项全部丢失，查询退化为只搜英文组件名。",
-        "secondary_impact": "SEA-009 阈值使用同一套词项，覆盖率只在幸存词项上计算而虚高，使阈值对中文查询形同虚设。",
-        "resolution": "需 SEA-015 的中文分词器与自定义词典，在 trigram 后端上无法绕过，归属 P5 OpenSearch 分析器。"
+        "was": "trigram 无法匹配长度不足 3 的串，而汉语常用词大量为两字。实测 M0 评测集关键词用例共 82 个词项，被丢弃 28 个（34%）。scn-002「Navigation 页面 跳转 传参」与 scn-004「Grid 网格 拖拽 排序」的中文词项全部丢失，查询退化为只搜英文组件名。",
+        "now": "分析管线产出真实词项，长度限制与 AND 补偿规则一并取消；两字词与自定义术语正常参与召回与阈值计算。",
+        "fallback": "发布 sidecar 缺少分析索引时退回知识库自带的 trigram 倒排，此时上述缺陷仍然存在，能力声明与 release_info 会如实标注 analyzed=false。"
       }
     },
     "symbol": {
       "enabled": true,
-      "match_order": ["exact_name", "exact_qualified_name", "prefix_name"],
+      "match_order": [
+        "exact_name",
+        "exact_qualified_name",
+        "prefix_name",
+        "analyzed_terms"
+      ],
       "tie_breakers": ["authority_level", "symbol_confidence", "api_level_desc"],
-      "note": "精确符号匹配优先于前缀匹配（REF-002）"
+      "note": "精确符号匹配优先于前缀匹配（REF-002）；分析后词项匹配排在最后，用于命名格式归一（ref-010）。"
     },
     "semantic": {
-      "enabled": false,
-      "blocked_by": "DEC-005 嵌入模型未确定",
-      "note": "语义通道缺失会直接影响 SCN-001 的自然语言场景查询，M0 分数不代表最终能力"
+      "enabled": true,
+      "decision": "DEC-005 采用轻量 ONNX 方案 BAAI/bge-small-zh-v1.5（512 维，L2 归一化）",
+      "scope": "只覆盖切片。符号记录是名字与签名，没有可供语义匹配的自然语言语义，强行嵌入只会让语义通道返回一堆名字相近而语义无关的符号。",
+      "note": "向量资产随发布冻结；缺少 vectors.npy 时能力声明不包含 vector 通道。"
     }
   },
   "default_result_count": 10,
@@ -33,19 +58,51 @@
     "rule": "min_term_coverage",
     "min_term_coverage": 0.6,
     "computed_on": "embed_text",
-    "definition": "查询中长度≥3 的词项在命中切片的索引文本 embed_text（含标题与标题路径）中出现的比例；低于阈值的结果不得进入主结果（SEA-009）",
-    "field_consistency_rule": "阈值必须在与索引一致的字段上计算。实测改在正文 text 上计算时，标题与标题路径命中的错误码类文档会被全部误剔（error_code 子类 Hit@3 从 1.0 降到 0.25）。",
+    "definition": "查询经分析后的词项在命中切片索引文本 embed_text（含标题与标题路径）的分析词项集合中出现的比例；低于阈值的结果不得进入主结果（SEA-009）",
+    "field_consistency_rule": "阈值必须在与索引一致的字段上、用与索引一致的分析器计算。实测改在正文 text 上计算时，标题与标题路径命中的错误码类文档会被全部误剔（error_code 子类 Hit@3 从 1.0 降到 0.25）。",
+    "require_discriminative_unit": true,
+    "discriminative_unit_rule": "候选还必须包含查询中**文档频率最低**的那个判定单元。这条规则没有可调常数：不是「df 低于多少」，而是「df 最低的那个必须命中」。证据：scn-018「React Native 桥接 原生模块 注册」中 react 的 df=4，而桥接 733 / 原生 288 / 模块 11030 / 注册 4844，仅靠通用词就凑出 4/6=0.67 越过 0.6；scn-020「Jetpack Compose 迁移 自动 转换工具」中 jetpack 的 df=0，其余五词全中，覆盖率 5/6=0.83。改用 IDF 加权覆盖率也救不回来（两例分别为 0.66 与 0.68，依然越过 0.6），因为真正起决定作用的事实是「查询中最具区分度的词在语料里没有支撑」，这是一条必要条件而不是权重问题。后端不提供词项统计时本规则自动不生效——宁可放宽，也不能凭猜测的区分度拒结果。",
+    "matching_rule": "集合包含而非子串匹配。子串匹配会让查询词「表」命中「表单」，把不相关内容判成相关。",
+    "unit_rule": "覆盖率的分母是**判定单元**（analysis.AnalyzedText.units），标识符拆出的子词不计入。子词对召回有用，但不能充当相关性证据。实测用例 ref-020：iOS 类名 UIViewController 在本语料中并不存在，但拆出的 ui/view/controller 在 ArkUI 文档里遍地都是，覆盖率高达 3/4，于是本应「无结果」的查询拿到 5 条看似自信的答案，correct_no_result_rate 从 1.0 掉到 0.5。改为只认完整标识符后回到 1.0。文档侧仍用完整 terms（含子词），否则 text_input 查询匹配不上正文里的 TextInput。",
+    "symbol_channel": "符号召回本身是精确/前缀匹配，词项覆盖率对它恒等于 1，因此不再套用阈值。",
+    "vector_channel": {
+      "absolute_threshold": null,
+      "finding": "当前模型与语料上**不存在可用的绝对相似度阈值**。实测 top1 余弦：可回答查询 0.701—0.823（「怎样让很长的列表滚动起来不卡」0.701、「组件复用 Reusable 性能」0.823），不可回答查询 0.604—0.695（「Kotlin 协程 Channel 缓冲」0.604、「SwiftUI Combine 框架 订阅」0.695）。两个区间几乎完全重叠，中间只差 0.006。在这 10 个样本上取一个切分点就是把过拟合固化进配置，而且会直接破坏 AC-SEA-09 的「正确无结果率」——SwiftUI/Kotlin 查询会拿到看上去很自信的结果。",
+      "policy": "向量召回只参与融合与排序：被其它通道一同命中的切片经 RRF 得到提升，仅由向量召回且未通过词法阈值的内容进入附录 F 的 exploratory[]，由 UI 独立展示并警告（SEA-009）。",
+      "m1_requirement": "M1 正式发布前需人工 0—3 分级标注，在其上标定归一化相关性分数并重新冻结阈值版本。"
+    },
     "rationale": "BM25 原始分与查询长度强相关，不适合作为跨查询的绝对阈值；词项覆盖率与查询长度无关且可解释，同时可直接用于 SEA-011 的“为何命中”。",
     "m1_requirement": "M1 必须替换为经过标注集校准的归一化相关性分数，并重新冻结阈值版本"
+  },
+  "fusion": {
+    "fusion_profile_version": "fusion-rrf-1.0.0",
+    "method": "reciprocal_rank_fusion",
+    "k": 60,
+    "rationale": "关键词 BM25、符号档位与向量余弦分处三个不可比量纲，加权求和需要标定系数；当前只有机器构造的临时标注，标定等于把过拟合固化进配置。RRF 只用通道内名次，k=60 是文献惯例常数而非学习到的权重。"
+  },
+  "rerank": {
+    "rerank_profile_version": "rerank-feature-1.0.0",
+    "model": "deterministic_feature_scorer",
+    "weights": {
+      "exact_anchor": 16,
+      "authority": 8,
+      "version_applicability": 4,
+      "lifecycle": 2,
+      "fusion": 1
+    },
+    "weight_semantics": "次序编码而非标定系数：按 2 的幂次分层（16 > 8+4+2+1），使高优先特征的满级差异严格压过全部低优先特征之和。",
+    "normalization": "各特征归一到 [0,1]，加权和再除以权重总和，rerank_score ∈ [0,1]，越大越优。",
+    "hard_constraint": "SEA-010 的权威分档在重排之外单独生效：先分档、档内才按 rerank_score 排序。把权威做成可被其它特征抵消的加权项，意味着某次权重调整就能让候选资料压过官方资料。",
+    "successor": "cross-encoder 重排留作后续可替换实现；替换时提升 rerank_profile_version 并重跑评测集。"
   },
   "ranking": {
     "rule": "authority_band",
     "enabled": true,
     "authority_order": ["A", "B", "C", "D"],
     "unknown_authority_rank": 9,
-    "definition": "主结果先按权威等级分档，档内保持召回通道的原始顺序（关键词通道为 BM25 升序）。",
+    "definition": "主结果先按权威等级分档，档内按 rerank_score 降序（重排未启用时保持召回顺序）。",
     "requirement": "SEA-010：当前正式官方资料默认高于旧版本、候选、实现证据和社区资料。",
     "evidence": "摄入 arkui_specs_candidate（候选，权威 C）与 arkui_ace_engine_evidence（实现证据）后，纯 BM25 排序让 C 档文档压过官方文档，scenario_m0 的 Hit@3 从 0.9412 跌至 0.8235（scn-004、scn-009 前排被候选规范占据）。缺陷此前一直存在，只是未摄入低权威来源时不可见。",
-    "known_gap": "本档位只处理来源权威性。SCN-004 还要求综合方案完整性、版本适用性与结果多样性，均未实现。分档后仍未恢复的 scn-002 属于另一类缺陷，见 channels.keyword.known_defect。"
+    "known_gap": "本档位只处理来源权威性。SCN-004 还要求综合方案完整性、版本适用性与结果多样性；版本适用性已进入重排特征，方案完整性与多样性仍未实现。"
   }
 }

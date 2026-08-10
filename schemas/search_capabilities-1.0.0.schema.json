@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki.internal/schemas/search_capabilities-1.0.0.json",
+  "title": "SearchCapabilities",
+  "description": "与 index_release_id 绑定的检索能力声明（SEA-017 / 附录 F）。这是当前发布可兑现能力的事实，不是 UI 配置愿望清单。",
+  "schemaVersion": "search-capabilities-1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "index_release_id",
+    "supported_channels",
+    "filters",
+    "max_limit",
+    "rerank_enabled"
+  ],
+  "properties": {
+    "contract_version": { "const": "search-capabilities-1.0.0" },
+    "index_release_id": { "type": "string", "minLength": 1 },
+    "supported_channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "enum": ["keyword", "symbol", "vector"] }
+    },
+    "max_limit": { "type": "integer", "minimum": 1 },
+    "rerank_enabled": { "type": "boolean" },
+    "filters": {
+      "type": "array",
+      "minItems": 7,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "operators",
+          "unknown_policy",
+          "applicability_rule_version",
+          "covered_count",
+          "applicable_count",
+          "measured_coverage",
+          "coverage_threshold",
+          "enabled"
+        ],
+        "properties": {
+          "field": { "type": "string", "minLength": 1 },
+          "operators": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "enum": ["in", "any_of", "range"] }
+          },
+          "unknown_policy": {
+            "enum": ["exclude_by_default_warn_on_include", "always_included"]
+          },
+          "applicability_rule_version": { "type": "string", "minLength": 1 },
+          "covered_count": { "type": "integer", "minimum": 0 },
+          "applicable_count": { "type": "integer", "minimum": 0 },
+          "measured_coverage": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1,
+            "description": "applicable_count 为 0 时必须为 null，不得用 0.0 冒充「已测量且为零」。"
+          },
+          "coverage_threshold": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1,
+            "description": "SEA-004 七个核心过滤器为 null（不使用覆盖率闸门）；SDK 与发布时间为 0.95。"
+          },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

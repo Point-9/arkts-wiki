@@ -286,6 +286,49 @@ class TestDeltaApplication:
         assert store.count("documents") == 1
 
 
+class TestThreadSafety:
+    """HTTP 端点跑在线程池里，连接必须能跨线程使用。
+
+    这是同一类缺陷第二次出现：P4 在检索后端踩过，P6 在写入侧又踩了一次。
+    CLI 与批量管线都是单线程，永远暴露不了它，因此必须由这条用例守住。
+    """
+
+    def test_writes_from_another_thread_do_not_raise(self, store):
+        import threading
+
+        failures: list[BaseException] = []
+
+        def _write(index: int) -> None:
+            try:
+                store.upsert(
+                    "ai_drafts",
+                    [{"draft_id": f"d{index}", "question": "q", "output": "o"}],
+                )
+            except BaseException as exc:  # noqa: BLE001 - 要看到真实异常
+                failures.append(exc)
+
+        threads = [threading.Thread(target=_write, args=(i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert failures == []
+        assert store.count("ai_drafts") == 4
+
+    def test_reads_from_another_thread_return_rows(self, store):
+        import threading
+
+        store.upsert("ai_drafts", [{"draft_id": "d1", "question": "q", "output": "o"}])
+        captured: list[list[tuple]] = []
+        thread = threading.Thread(
+            target=lambda: captured.append(store.fetch("SELECT draft_id FROM ai_drafts"))
+        )
+        thread.start()
+        thread.join()
+        assert captured == [[("d1",)]]
+
+
 class TestStorageBoundary:
     """写侧不得依赖任何后端专有成员。
 

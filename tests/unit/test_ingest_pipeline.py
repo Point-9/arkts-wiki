@@ -15,6 +15,8 @@ import pytest
 from arkts_wiki.config import ConfigBundle
 from arkts_wiki.ingest.pipeline import IngestPipeline, PipelineResult
 
+from tests.fixtures.config_fixture import copy_configs
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
@@ -22,12 +24,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 def workspace(tmp_path):
     """构造一个只含文件来源的最小工作区，避免依赖 git 镜像。"""
     config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    for name in ("ingest_rules.json", "chunking.json", "retrieval.json"):
-        source = os.path.join(REPO_ROOT, "config", name)
-        (config_dir / name).write_text(
-            open(source, encoding="utf-8").read(), encoding="utf-8", newline="\n"
-        )
+    copy_configs(str(config_dir), skip=("m0_sources.json",))
 
     data_root = tmp_path / "data"
     docs = data_root / "demo"
@@ -200,12 +197,7 @@ class TestDuplicateContentFiles:
     @pytest.fixture()
     def twins(self, tmp_path):
         config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        for name in ("ingest_rules.json", "chunking.json", "retrieval.json"):
-            source = os.path.join(REPO_ROOT, "config", name)
-            (config_dir / name).write_text(
-                open(source, encoding="utf-8").read(), encoding="utf-8", newline="\n"
-            )
+        copy_configs(str(config_dir), skip=("m0_sources.json",))
         (config_dir / "m0_sources.json").write_text(
             json.dumps(
                 {

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Sequence
@@ -233,6 +234,77 @@ class KnowledgeStore(ABC):
         self.close()
 
 
+class _Rows(list):
+    """已在锁内取完的结果集。
+
+    保留 ``fetchone``/``fetchall``/``rowcount`` 以兼容既有调用点，同时确保**不会**
+    有惰性游标逃出锁外——游标绑定在连接上，在别的线程里继续取行等于绕过串行化。
+    """
+
+    __slots__ = ("rowcount",)
+
+    def __init__(self, rows: Any, rowcount: int) -> None:
+        super().__init__(rows)
+        self.rowcount = rowcount
+
+    def fetchall(self) -> list:
+        return list(self)
+
+    def fetchone(self):
+        return self[0] if self else None
+
+
+class _SerializedConnection:
+    """把 sqlite3 连接的每次调用串行化。
+
+    起因是同一类缺陷第二次出现：FastAPI 的同步端点跑在线程池里，每个请求线程
+    不同，sqlite3 默认的同线程检查会让写入直接抛
+    ``SQLite objects created in a thread can only be used in that same thread``。
+    P4 已在检索后端踩过一次，这里是写入侧。CLI 与批量管线是单线程的，
+    永远暴露不了这个问题，只有端到端请求才会。
+
+    用代理而不是逐个方法加锁：本类有 50 多个方法会碰连接，漏掉任何一个都是
+    间歇性崩溃。代理让"必须持锁"成为结构性事实而不是编码纪律。
+
+    **保证的**：单条语句连同取行不会跨线程交错，连接对象不会被并发使用。
+    **不保证的**：多语句逻辑操作的跨线程原子性。当前写入方要么是单线程批量
+    管线，要么是主键互不相同的单行写入，因此够用；将来若出现并发的多语句事务，
+    需要改成在整个操作上持锁。
+    """
+
+    __slots__ = ("_conn", "_lock")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._lock = threading.RLock()
+
+    def execute(self, *args: Any, **kwargs: Any) -> _Rows:
+        with self._lock:
+            cursor = self._conn.execute(*args, **kwargs)
+            return _Rows(cursor.fetchall(), cursor.rowcount)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> _Rows:
+        with self._lock:
+            cursor = self._conn.executemany(*args, **kwargs)
+            return _Rows((), cursor.rowcount)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> None:
+        with self._lock:
+            self._conn.executescript(*args, **kwargs)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._conn.rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
 class SqliteKnowledgeStore(KnowledgeStore):
     """M0 的 SQLite 实现（ADR-003）。"""
 
@@ -242,7 +314,9 @@ class SqliteKnowledgeStore(KnowledgeStore):
         if not exists and not create:
             raise FileNotFoundError(f"知识库不存在: {self._path}")
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-        self._conn = sqlite3.connect(self._path)
+        self._conn = _SerializedConnection(
+            sqlite3.connect(self._path, check_same_thread=False)
+        )
         self._log = StageLogger("knowledge.store")
         self._columns: dict[str, tuple[str, ...]] = {}
         self._primary_keys: dict[str, str] = {}

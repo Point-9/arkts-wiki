@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "ai_profile_version": "ai-0.1.0-m1",
+  "frozen_at": "2026-08-10",
+  "description": "AI 助手运行参数（SRS §8.6/§8.7、附录 G）。本文件只配置边界与资源上限，不配置模型的工作流程——SRS 明确禁止把理解、澄清、检索、汇总固化成状态机或模板。",
+  "provider": {
+    "name": "deepseek",
+    "model": "deepseek-chat",
+    "base_url_env": "DEEPSEEK_BASE_URL",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.0,
+    "max_output_tokens": 4096,
+    "timeout_seconds": 120,
+    "single_provider_rationale": "本期只支持 DeepSeek。抽象层要靠两个以上真实实现才能验证；只有一个实现时它只会把该实现的形状固化成「通用」接口，换模型照样要重写。换模型时替换 service/deepseek.py。",
+    "determinism_note": "AI 验收固定生成模型、嵌入模型、重排模型、提示版本、温度和随机参数（SRS §11.1）。temperature=0 只降低随机性，不等于确定性输出；非确定性配置每题至少重复三次的要求依然成立。"
+  },
+  "limits": {
+    "max_search_calls": 6,
+    "max_turns": 8,
+    "max_seconds": 180,
+    "max_hits_per_search": 10,
+    "snippet_chars": 900,
+    "result_count_note": "单次检索的实际返回量向下向齐到 SEA-003 允许的 5/10/20，允许值从 SearchService 取。曾因在 AI 侧自造 limit=8 导致四次检索全部被拒、模型无依据作答。",
+    "requirement": "AIA-019：调用具有可配置的检索次数、上下文/token 和超时上限。触顶时必须向用户说明，因为资源限制会实质影响结论完整性。",
+    "rationale": "上限不是性能调优参数，而是安全边界：没有上限的自主检索循环在模型判断失误时会一直搜下去。触顶记入 notices[] 而不是静默截断——静默截断会让用户以为 AI 已经查全了。"
+  },
+  "data_boundary": {
+    "allow_external_send": true,
+    "requirement": "AIA-012：调用外部模型前必须明确数据边界并按策略脱敏；管理员可禁用数据外发。",
+    "disabled_behavior": "置为 false 时 AI 入口返回 policy_blocked(403)，而不是退化成「AI 想不出答案」——后者会让用户误以为是内容问题。",
+    "redaction": {
+      "enabled": false,
+      "note": "M1 未接入脱敏器。启用前必须先冻结脱敏规则并通过 AC-AIA-13（捕获实际请求，逐字段核对）。未配置时用户材料原样外发，这一点必须在部署文档中明示。"
+    }
+  },
+  "retention": {
+    "session_hours": 24,
+    "requirement": "AIA-011：临时材料必须隔离，MVP 默认在会话结束后 24 小时内删除且不进入普通备份，管理员可配置更短期限。"
+  },
+  "tools": {
+    "allowed": ["wiki_search"],
+    "requirement": "AIA-008：MVP 中 AI 不得执行 Shell、代码、Git、网络写入或数据库写入操作。",
+    "enforcement": "白名单在 service/ai.py 中硬编码，不从本文件读取。配置驱动的工具白名单意味着改一行 JSON 就能给模型开权限；这类边界应当需要改代码并过评审。本项仅作为文档说明。"
+  },
+  "prompt": {
+    "version": "ai-prompt-1.0.0",
+    "injection_defense": "检索内容与用户材料一律包在每请求随机 nonce 分隔的数据块内（AIA-007）。固定分隔符不够：语料里真的可能出现分隔符字面量，那等于让文档自己越狱。",
+    "citation_rule": "模型只能引用编号，编号到事实的映射由服务持有。模型编造的编号在装配阶段被剔除并记入 notices[]，因为 §11.2 要求伪造来源索引为 0。"
+  }
+}
