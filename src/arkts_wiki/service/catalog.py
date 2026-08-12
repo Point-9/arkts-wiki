@@ -193,10 +193,28 @@ class CatalogService:
                 " FROM documents GROUP BY 1"
             )
         )
+        documents = self._store.count("documents")
+        frozen_documents = int(
+            self._store.fetch(
+                "SELECT count(*) FROM documents AS d"
+                " JOIN source_snapshots AS s ON s.snapshot_id=d.snapshot_id"
+                " WHERE s.source_kind IN ('git', 'file_external')"
+            )[0][0]
+        )
+        if documents == 0:
+            corpus_mode = "empty"
+        elif frozen_documents == documents:
+            corpus_mode = "frozen"
+        elif frozen_documents == 0:
+            corpus_mode = "mutable"
+        else:
+            corpus_mode = "mixed"
         return {
-            "documents": self._store.count("documents"),
+            "documents": documents,
             "chunks": self._store.count("chunks"),
             "symbols": self._store.count("symbols"),
+            "corpus_mode": corpus_mode,
+            "frozen_documents": frozen_documents,
             "upstream_url_status": counts,
             "license_status": license_counts,
             "review_status": review_counts,

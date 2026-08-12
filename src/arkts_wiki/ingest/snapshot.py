@@ -69,11 +69,13 @@ class SnapshotBuilder:
         stage_root: str,
         *,
         materialize: bool = True,
+        rules_fingerprint: str | None = None,
     ) -> None:
         self._rules_config = ingest_rules
         self._snapshot_root = os.path.abspath(snapshot_root)
         self._stage_root = os.path.abspath(stage_root)
         self._materialize = materialize
+        self._rules_fingerprint = rules_fingerprint
         self._log = StageLogger("ingest.snapshot")
 
     def build(
@@ -119,12 +121,8 @@ class SnapshotBuilder:
             "arkts_language_version": source.get("arkts_language_version"),
             "upstream_url": source.get("upstream_url"),
             "upstream_url_status": source.get("upstream_url_status", "pending_admin"),
-            "created_at": _utcnow(),
-            "rules": {
-                "ingest_rules_version": self._rules_config["rules_version"],
-                "classification_version": CLASSIFICATION_VERSION,
-                "path_scopes": source.get("path_scopes") or [],
-            },
+            "created_at": meta.created_at or _utcnow(),
+            "rules": dict(meta.rules),
             "counts": counts,
             "materialization": {
                 "enabled": self._materialize,
@@ -225,13 +223,22 @@ class SnapshotBuilder:
             repo_path=source.get("repo_path") or source["root_path"],
             source_kind=reader.source_kind,
             commit=described.get("commit"),
+            tree=described.get("tree"),
             content_digest=manifest_digest,
+            source_commit_committed_at=described.get("source_commit_committed_at"),
             authority_level=source.get("authority_level"),
             corpus_dialect=source.get("corpus_dialect"),
             lifecycle_state=source.get("lifecycle_state"),
             arkts_language_version=source.get("arkts_language_version"),
             upstream_url=source.get("upstream_url"),
             upstream_url_status=source.get("upstream_url_status", "pending_admin"),
+            created_at=source.get("fetched_at") or source.get("created_at"),
+            rules={
+                "ingest_rules_version": self._rules_config["rules_version"],
+                "classification_version": CLASSIFICATION_VERSION,
+                "rules_fingerprint": self._rules_fingerprint,
+                "path_scopes": source.get("path_scopes") or [],
+            },
         )
 
 

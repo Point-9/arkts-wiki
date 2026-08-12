@@ -35,6 +35,7 @@ __all__ = [
     "ALLOWED_USES",
     "REVIEW_STATUSES",
     "LicensePolicy",
+    "GovernanceConflict",
     "AdminService",
 ]
 
@@ -85,6 +86,12 @@ class LicensePolicy:
 
     def permits(self, use: str) -> bool:
         return self.status == "approved" and use in self.allowed_uses
+
+
+class GovernanceConflict(ConfigurationError):
+    """普通治理接口与人工文档状态机发生冲突。"""
+
+    code = "manual_document_requires_manual_workflow"
 
 
 class AdminService:
@@ -303,6 +310,7 @@ class AdminService:
             )
         if not reviewer:
             raise ConfigurationError("审核必须记录审核人")
+        self._reject_manual_document(document_id)
         before = self._store.fetch(
             "SELECT review_status FROM documents WHERE document_id = ?", [document_id]
         )
@@ -337,6 +345,7 @@ class AdminService:
             )
         if not actor:
             raise ConfigurationError("生命周期变更必须记录操作人")
+        self._reject_manual_document(document_id)
         before = self._store.fetch(
             "SELECT lifecycle_state FROM documents WHERE document_id = ?", [document_id]
         )
@@ -362,19 +371,26 @@ class AdminService:
     def review_queue(
         self, *, status: str | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
-        """待审列表。``review_status`` 为 NULL 归为 ``unreviewed``——未登记就是未审核。"""
+        """人工来源待审列表。
+
+        冻结 Git/PDF 语料已经进入知识库，它们的 ``review_status`` 为 NULL 只表示
+        尚未登记治理决策，不代表它们是人工投稿。把这批存量语料放进投稿审核队列
+        会制造上万条伪待办，因此这里只接受 MAN-007 保留的 ``manual/`` 命名空间。
+        ``review_status`` 为 NULL 仍归为 ``unreviewed``。
+        """
         sql = (
             "SELECT document_id, title, repo_path, file_path, language, doc_type,"
             " authority_level, lifecycle_state, COALESCE(review_status, 'unreviewed'),"
             " license_status, upstream_url_status, edited_at FROM documents"
+            " WHERE repo_path GLOB ?"
         )
-        params: list[Any] = []
+        params: list[Any] = ["manual/*"]
         if status:
             if status not in REVIEW_STATUSES:
                 raise ConfigurationError(
                     f"未知审核状态 {status!r}；可选 {list(REVIEW_STATUSES)}"
                 )
-            sql += " WHERE COALESCE(review_status, 'unreviewed') = ?"
+            sql += " AND COALESCE(review_status, 'unreviewed') = ?"
             params.append(status)
         sql += " ORDER BY COALESCE(edited_at, ''), document_id LIMIT ?"
         params.append(limit)
@@ -496,6 +512,16 @@ class AdminService:
     # 审计（每次变更都必须留痕）
     # ------------------------------------------------------------------
 
+    def _reject_manual_document(self, document_id: str) -> None:
+        rows = self._store.fetch(
+            "SELECT repo_path FROM documents WHERE document_id=?", (document_id,)
+        )
+        if rows and str(rows[0][0] or "").startswith("manual/"):
+            raise GovernanceConflict(
+                "人工文档只能按 manual_document_id 经过人工审核/发布状态机，"
+                "不得调用普通 document 治理接口"
+            )
+
     def _audit(
         self,
         *,
@@ -525,6 +551,10 @@ class AdminService:
                 "occurred_at": occurred_at,
             }],
         )
+        # 审计与它前面的治理事实属于同一 SQLite 事务。若调用方已经打开显式
+        # Unit of Work，此 commit 会由 KnowledgeStore 延迟到最外层；否则在此落盘，
+        # 避免留下一个跨请求悬空事务。
+        self._store.commit()
 
     # ------------------------------------------------------------------
     # 标识分配

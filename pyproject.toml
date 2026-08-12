@@ -34,6 +34,10 @@ arkts-wiki-ingest = "arkts_wiki.cli.ingest:main"
 arkts-wiki-evaluate = "arkts_wiki.cli.evaluate:main"
 arkts-wiki-release = "arkts_wiki.cli.release:main"
 arkts-wiki-serve = "arkts_wiki.cli.serve:main"
+arkts-wiki-migrate = "arkts_wiki.cli.migrate:main"
+arkts-wiki-publish = "arkts_wiki.cli.publish:main"
+arkts-wiki-auth = "arkts_wiki.cli.auth:main"
+arkts-wiki-repair-provenance = "arkts_wiki.cli.repair_provenance:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

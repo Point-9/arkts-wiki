@@ -87,6 +87,7 @@ class TestSchema:
             "license_policies", "source_gaps",
             "documents", "document_revisions", "sections", "chunks", "symbols", "relations",
             "tombstones", "manual_documents",
+            "auth_sessions", "publication_jobs", "manual_publications", "schema_migrations",
             "ingestion_runs", "index_releases", "chunking_profiles", "analyzer_profiles",
             "release_profiles",
             "ai_drafts", "ai_sessions", "search_queries", "feedback", "audit_events",
@@ -112,6 +113,16 @@ class TestSchema:
             connection.close()
         with pytest.raises(ContractViolation):
             SqliteKnowledgeStore(path)
+
+    def test_read_only_store_serves_reads_and_rejects_writes(self, tmp_path):
+        path = str(tmp_path / "readonly.db")
+        with SqliteKnowledgeStore(path) as writable:
+            writable.upsert("documents", [_document("a")])
+            writable.commit()
+        with SqliteKnowledgeStore(path, read_only=True) as readonly:
+            assert readonly.count("documents") == 1
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                readonly.upsert("documents", [_document("b")])
 
 
 class TestUpsert:
@@ -379,13 +390,32 @@ class TestStorageBoundary:
         """接口必须覆盖全部存储动作，否则"换后端不改上层"只是空话。"""
         required = {
             "upsert", "delete", "count", "fetch", "knowledge_digest",
-            "commit", "rollback",
+            "commit", "rollback", "transaction",
             "sync_chunk_index", "sync_symbol_index",
             "upsert_dedup_members", "record_not_merged",
             "apply_tombstones", "is_delta_applied", "mark_delta_applied",
             "close",
         }
         assert required <= set(KnowledgeStore.__abstractmethods__)
+
+
+def test_transaction_rolls_back_all_statements_even_if_inner_code_commits(store):
+    with pytest.raises(RuntimeError, match="boom"):
+        with store.transaction():
+            store.upsert("documents", [_document("tx-a")])
+            store.commit()
+            store.upsert("documents", [_document("tx-b")])
+            raise RuntimeError("boom")
+    assert store.fetch("SELECT document_id FROM documents WHERE document_id LIKE 'tx-%'") == []
+
+
+def test_transaction_commits_as_one_unit(store):
+    with store.transaction():
+        store.upsert("documents", [_document("tx-a")])
+        store.upsert("documents", [_document("tx-b")])
+    assert store.fetch(
+        "SELECT document_id FROM documents WHERE document_id LIKE 'tx-%' ORDER BY document_id"
+    ) == [("tx-a",), ("tx-b",)]
 
 
 class TestFieldOwnership:

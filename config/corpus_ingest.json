@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "corpus_ingest_profile_version": "corpus-ingest-1.0.0",
+  "description": "固定 OpenHarmony docs commit 的全量中文文档候选刷新；不修改冻结 M0 来源配置。",
+  "apply_document_exclusions": false,
+  "expected_documents": 9247,
+  "expected_document_paths_sha256": "30029e98e3eb33393291143be0f026f237fdaeb4b80396c696ef11080f08e52a",
+  "git_sources": [
+    {
+      "id": "openharmony_docs",
+      "repo_path": "official/openharmony_gitcode/docs",
+      "ref": "189e0f2ddb93682c9e9d3e493007d35e35d105dd",
+      "remote": "https://gitcode.com/openharmony/docs.git",
+      "fetched_at": "2026-08-06T17:37:53+08:00",
+      "authority_level": "A",
+      "corpus_dialect": "openharmony",
+      "purpose": "完整摄取固定 commit 下 zh-cn/** 中的全部 Markdown 文档",
+      "path_scopes": [
+        "zh-cn/**/*.md",
+        "zh-cn/**/*.markdown"
+      ]
+    }
+  ],
+  "file_sources": []
+}

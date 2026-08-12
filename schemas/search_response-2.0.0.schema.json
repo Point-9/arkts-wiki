@@ -171,7 +171,7 @@
         "source_id": { "type": ["string", "null"] },
         "source_kind": {
           "type": ["string", "null"],
-          "enum": [null, "git", "manual_external", "manual_internal", "ai_draft"]
+          "enum": [null, "git", "file_external", "manual_external", "manual_internal", "ai_draft"]
         },
         "repo_path": { "type": ["string", "null"] },
         "file_path": { "type": ["string", "null"] },

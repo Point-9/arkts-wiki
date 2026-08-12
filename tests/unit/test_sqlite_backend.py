@@ -10,9 +10,10 @@
 
 from __future__ import annotations
 
-import os
+import json
 import sqlite3
 
+import numpy as np
 import pytest
 
 from arkts_wiki.errors import ConfigurationError
@@ -22,6 +23,7 @@ from arkts_wiki.index.backends.base import (
     OP_RANGE,
     RECALL_KEYWORD,
     RECALL_SYMBOL,
+    RECALL_VECTOR,
     RELATION_EQ,
     CandidateRequest,
     FilterExpression,
@@ -143,6 +145,51 @@ def backend(paths):
     db_path, facets_path = paths
     handle = SqliteSearchBackend(db_path, release_id=RELEASE, facets_path=facets_path)
     yield handle
+    handle.close()
+
+
+class CountingEmbedder:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed(self, texts):
+        self.calls += 1
+        return np.repeat(
+            np.asarray([[1.0, 0.0, 0.0]], dtype="float32"),
+            len(texts),
+            axis=0,
+        )
+
+
+@pytest.fixture()
+def vector_backend(paths, tmp_path):
+    db_path, facets_path = paths
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    np.save(
+        release_dir / "vectors.npy",
+        np.asarray(
+            [
+                [1.0, 0.0, 0.0],
+                [0.8, 0.6, 0.0],
+                [0.6, 0.8, 0.0],
+            ],
+            dtype="float32",
+        ),
+    )
+    (release_dir / "vector_ids.json").write_text(
+        json.dumps({"ids": ["chunk-oh", "chunk-hm", "chunk-na"]}),
+        encoding="utf-8",
+    )
+    embedder = CountingEmbedder()
+    handle = SqliteSearchBackend(
+        db_path,
+        release_id=RELEASE,
+        facets_path=facets_path,
+        release_dir=str(release_dir),
+        embedder=embedder,
+    )
+    yield handle, embedder
     handle.close()
 
 
@@ -335,6 +382,70 @@ class TestPaging:
                     filters=(FilterExpression("language", OP_IN, ("zh-cn",)),),
                 )
             )
+
+
+class TestVectorPaging:
+    def test_cursor_chain_reuses_embedding_and_full_matrix_scores(self, vector_backend):
+        backend, embedder = vector_backend
+        request = _request(channels=(RECALL_VECTOR,), limit=1)
+
+        first = backend.search(request)
+        second = backend.search(_request(
+            channels=(RECALL_VECTOR,), limit=1, cursor=first.next_cursor
+        ))
+        third = backend.search(_request(
+            channels=(RECALL_VECTOR,), limit=1, cursor=second.next_cursor
+        ))
+
+        assert embedder.calls == 1
+        assert first.backend_has_more is True
+        assert second.backend_has_more is True
+        assert third.backend_has_more is False
+        assert {
+            item.primary_id
+            for page in (first, second, third)
+            for item in page.candidates
+        } == {"chunk-oh", "chunk-hm", "chunk-na"}
+        assert backend._vector_score_cache == {}
+
+    def test_independent_searches_do_not_share_vector_scores(self, vector_backend):
+        backend, embedder = vector_backend
+        request = _request(channels=(RECALL_VECTOR,), limit=1)
+
+        first = backend.search(request)
+        second = backend.search(request)
+
+        assert embedder.calls == 2
+        assert first.next_cursor != second.next_cursor
+        assert len(backend._vector_score_cache) == 2
+
+    def test_abandoned_cursor_chains_are_lru_bounded(self, vector_backend):
+        backend, embedder = vector_backend
+        request = _request(channels=(RECALL_VECTOR,), limit=1)
+
+        for _ in range(12):
+            assert backend.search(request).backend_has_more is True
+
+        assert embedder.calls == 12
+        assert len(backend._vector_score_cache) == 8
+
+    def test_expired_cursor_chain_recomputes_safely(
+        self, vector_backend, monkeypatch
+    ):
+        backend, embedder = vector_backend
+        request = _request(channels=(RECALL_VECTOR,), limit=1)
+        first = backend.search(request)
+        monkeypatch.setattr(
+            "arkts_wiki.index.backends.sqlite._VECTOR_CURSOR_CACHE_TTL_SECONDS",
+            0.0,
+        )
+
+        second = backend.search(
+            _request(channels=(RECALL_VECTOR,), limit=1, cursor=first.next_cursor)
+        )
+
+        assert embedder.calls == 2
+        assert second.candidates
 
 
 class TestSymbolChannel:

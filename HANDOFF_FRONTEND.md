@@ -40,11 +40,15 @@
 | 不得靠隐藏元素绕过权限 | 隐藏按钮不等于服务端拒绝；越权请求仍应收到 4xx | UI-006 / IAM-001 |
 | AI 回答默认不保存 | 只有点"保存为建议草稿"才调 `POST /v1/ai/drafts` | AIA-009 |
 | AI 来源编号可点击且定位正确 | `content` 里的 `[n]` 对应 `citations[n-1]`，跳转到正确文档与章节 | AIA-018 |
+| 总览翻页不得造数 | 类别头部的 `document_count` 与翻完全部页的条数相等 | — |
+| 总览只有两层 | 文档节点不得可展开出子层 | 产品要求 |
 
-## 九个页面
+## 页面清单
 
-按此顺序做，前四页是核心：
+附录 C 的九个页面，加上本期新增的总览页。按此顺序做，前四项是核心：
 
+0. **总览页** — `GET /v1/overview` 与 `GET /v1/overview/{category}`。严格两层：大类别 → 具体文档，
+   **不得再嵌套第三层**。类别顺序按接口返回的数组顺序渲染，不要在前端重排
 1. **文档搜索页** — 查询输入（含 URL 粘贴，走 `POST /v1/resolve`）、返回量 5/10/20
    （**只能是这三个值**，SEA-003）、七个核心过滤器、结果卡片（SEA-006 全字段）、
    去重簇展开、零结果提示、低相关区隔离
@@ -58,6 +62,21 @@
 7. 冻结来源页 — `GET /v1/catalog/sources`（只读；周期同步与远程状态属于 V1，不要做）
 8. 规则与发布管理页 — `GET /v1/catalog/{exclusions,dedup-clusters,releases}`
 9. 缺口与告警页 — `GET /v1/catalog/{gaps,health}`
+
+## 总览的两个坑
+
+**一、中英文已经折叠了，不要再当两篇。** 10,619 条记录里有 3,996 组互为翻译，
+接口已按翻译关系折成 6,623 篇。响应里同时给出 `document_count`（折叠后）、
+`record_count`（原始）与 `collapsed_translations`，两个数字差四千多是正常的。
+被折叠掉的语言版本在每条的 `translations[]` 里，必须可达（UI-006）。
+
+**二、`language` 只换代表，不换分组。** 传 `?language=en` 得到的是同一批文档的
+英文标题，**条数不变**。某组没有请求语言的版本时会回退到已有语言，此时条目的
+`language` 会与请求不一致——这是实情，要显示出来，不要强行当作请求语言渲染。
+
+当前实测分布（折叠后）：API 参考 3,809 / 版本说明 1,405 / 概念说明 948 /
+开发指南 373 / 入门教程 57 / 常见问题 31。**API 参考一类就有四千篇**，
+两层结构下它必须靠翻页与类别内搜索才能用，不要指望一屏列完。
 
 ## SSE 事件格式（OpenAPI 描述不了流式响应）
 
@@ -135,5 +154,5 @@ python -m arkts_wiki.cli.serve --ai --port 8000
 - [x] 已扫描：无密钥字面量进入版本控制
 - [x] `schemas/openapi.json` 已导出（21 端点），并有测试防止过期
 - [x] `README.md` 说明现状、运行方式与已知阻塞项
-- [ ] 推送到 https://github.com/Point-9/arkts-wiki
-- [ ] 在 GitHub 仓库设置里确认 `DEEPSEEK_API_KEY` 不出现在任何 Actions 配置中
+- [x] 推送到 https://github.com/Point-9/arkts-wiki
+- [x] 在 GitHub 仓库设置里确认 `DEEPSEEK_API_KEY` 不出现在任何 Actions 配置中

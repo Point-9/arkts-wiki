@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | ARKTS-WIKI-SRS |
-| 版本 | 1.6 |
-| 状态 | 首版范围已冻结；AI 采用自主理解与通用检索方向 |
-| 日期 | 2026-08-07 |
+| 版本 | 2.0 |
+| 状态 | 首版范围已冻结；通用检索按文档级折叠 |
+| 日期 | 2026-08-12 |
 | 目标产品 | 面向 ArkTS/ArkUI 开发者的可维护、可检索、可追溯、可由 AI 辅助使用的 Wiki |
 
 ### 修订记录
@@ -21,6 +21,8 @@
 | 1.6 | 2026-08-07 | 随 P5 索引后端落地：DEC-005 定为轻量 ONNX 嵌入（`BAAI/bge-small-zh-v1.5`，512 维，L2 归一化，仅覆盖切片）；SEA-015 的分词器与自定义词典在 Python 侧统一实现并版本化，OpenSearch 接收预处理后的词项而不依赖集群分词插件；AC-SEA-05 的 nDCG@10 在 `label_scheme=binary` 的临时标注上计算，只用于重排前后对比，不得声称通过 §11 的人工 0—3 分级验收。 |
 | 1.7 | 2026-08-07 | SEA-016 补充两条实测得出的判定规则：阈值分母取**判定单元**（标识符子词只用于召回），且候选必须包含查询中文档频率最低的判定单元。该规则来自 P5 修复中文分词（SEA-005）后暴露的真实情况：P4 的“正确无结果率 1.0”实为 trigram 召不回中文双字词的副产物，分词修好后降至 0.5，应用新规则后恢复至 1.0。 |
 | 1.8 | 2026-08-10 | 随 P6 的 L5 AIService 落地：DEC-005 定为 **DeepSeek**（本期唯一提供方，不建通用多模型框架）；附录 G 的最小响应外壳与冻结错误码表已实现并加 JSON Schema。明确 AIA-007 的注入防护以每请求随机 nonce 数据块实现、AIA-018 的来源编号映射由服务持有且模型编造的编号必须剔除——这两项是结构性机制而非提示词约定，因为提示词只能影响模型意愿，安全边界不能建立在意愿上。L6 Web UI（附录 C）与 §11.2 的 AI 质量门槛（需隐藏验收集与人工标注）仍未完成。 |
+| 1.9 | 2026-08-11 | 将由冻结文件摄取管线导入的外部资料定义为 `file_external`，与人工投稿 `manual_external` 分离：前者要求经批准 SHA-256 验证的单附件上游 URL 与抓取时间，不要求或伪造 Git commit、人工 revision/edited_at；同步更新 SEA-007/014、§9.2 条件必填矩阵、AC-SEA-11 与附录 F。 |
+| 2.0 | 2026-08-12 | 将用户可见的文档类搜索结果由切片级改为 `document_id` 级折叠：同一区域内同一文档只展示重排最高的代表切片，Top-K、`eligible_observed` 与 `has_more` 均按折叠后的文档级集合计算；新增 `document_match_count`，且将响应契约提升为 `search-contract-2.1.0`、检索配置提升为 `retrieval-0.5.0-m1`。AI 内部证据查询继续保留同文档多个相关切片以支持跨章节回答，但复用完全相同的命中字段、权限、阈值与发布资产；查询标识纳入结果粒度以便准确回放。`search-contract-2.0.0` 的通用检索与探索区语义保留为历史基线。 |
 
 ## 1. 规范词与优先级
 
@@ -449,18 +451,18 @@ v1.2 当时的存储选型说明：M0 使用 SQLite + FTS5（trigram）验证链
 |---|---:|---|
 | SEA-001 | P0 | 后端 MUST 只维护一个统一通用检索服务，提供关键词全文、ArkTS 符号和语义召回，并支持混合召回与重排序；召回通道不是独立产品入口或独立事实源。 |
 | SEA-002 | P0 | 前端提供“文档搜索”和“AI 助手”两个主要入口；组件/规范详情视图与 AI 内部工具是统一通用检索服务的不同调用方或查询模式，共用同一知识快照、`index_release_id`、权限过滤、版本规则、阈值和响应契约。关键词、符号与向量可以使用同一发布下的多个派生物理索引，但不得建立场景专用事实副本。M1 不建设独立开发场景搜索页面、服务、索引或 API。 |
-| SEA-003 | P0 | 结果按综合相关性排序，默认返回 10 条，并允许选择 5/10/20 条。 |
+| SEA-003 | P0 | 结果按综合相关性排序，默认返回 10 条，并允许选择 5/10/20 条。文档类结果以 `document_id` 为用户可见计数单位，同一响应区域内同一文档的多个切片不得重复占用 Top-K；符号类结果仍以 `symbol_id` 为单位。AIService 的内部证据查询可使用切片粒度保留同文档多个相关章节，但该模式不得由公开 HTTP 调用方或可伪造的 `caller` 值切换。 |
 | SEA-004 | P0 | M1 MUST 启用平台、API Level、ArkTS 版本、语言、文档类型、来源等级和生命周期七个核心过滤维度；它们必须基于现有 P2 事实实现，对 `unknown` 使用 §9.2 的显式包含/排除与警告规则，不得因值不完整而整体关闭。SDK 与发布时间属于条件能力：当前发布 MUST 按“非 `not_applicable` 的可见已发布记录”为分母计算，`missing/unknown/pending` 计入未覆盖，`not_applicable` 仅在版本化适用性规则判定确实不适用时排除；`measured_coverage = covered_count / applicable_count`，冻结启用门槛为 95%。未达门槛的条件能力必须隐藏或禁用并登记缺口。P4/P5 只能从现有 P2 知识事实派生过滤字段并重建派生检索索引，不得为此重新摄取语料或迁移 P2 核心模型，也不得声称未启用维度已被严格过滤。 |
 | SEA-005 | P0 | 支持中文、英文、驼峰、下划线、装饰器、错误码、日志关键句和代码符号查询。 |
 | SEA-006 | P0 | 每条结果显示标题、命中章节、摘要、高亮、文档类型、适用版本、权威等级、状态、来源和时间。 |
-| SEA-007 | P0 | 每条结果可定位到仓库/人工来源、commit/修订号、文件路径及章节、页码或代码行。 |
-| SEA-008 | P0 | 同一去重簇在 Top 10 默认最多展示一个主结果，允许展开查看镜像和历史版本。 |
+| SEA-007 | P0 | 每条结果可定位到 Git 仓库、冻结外部文件或人工来源，以及适用的 commit/修订号、文件路径及章节、页码或代码行。 |
+| SEA-008 | P0 | 用户可见的文档类候选按最终排名顺序以 `document_id` 折叠并保留最高位切片作为代表，再执行跨文档去重簇折叠；同一去重簇在 Top 10 默认最多展示一个主结果，允许展开查看镜像和历史版本。主结果区与探索区分别处理，符号类结果不按文档折叠。AIService 的内部证据查询只执行去重簇处理，保留同文档不同 `chunk_id`。 |
 | SEA-009 | P0 | 使用版本化最低相关阈值；低于阈值的内容不得进入主结果，主结果允许少于默认数量或为零，并提示补充版本、错误日志或代码上下文。探索性低相关内容如需展示，必须置于独立区域并明确警告。 |
 | SEA-010 | P0 | 当前正式官方资料默认高于旧版本、候选、实现证据和社区资料；版本不匹配内容不得无警告进入前列。 |
 | SEA-011 | P1 | 显示“为何命中”，例如符号完全匹配、标题匹配、错误码匹配或自然语言语义匹配。 |
 | SEA-012 | P1 | 支持用户反馈相关、无关、过时、链接失效或问题未解决；反馈不自动改变权威等级。 |
 | SEA-013 | P0 | 用户可在文档搜索框中直接粘贴原文档 URL；系统规范化链接后，应定位由该原文档入库形成的 Wiki 文章。存在多个版本时默认返回当前适用版本并允许查看历史版本；未建立来源映射时明确提示“该链接尚未收录”，不得进行错误的语义映射。 |
-| SEA-014 | P0 | 统一通用检索服务 MUST 使用同一版本化响应契约（附录 F）。每条命中的 `result_kind` 必须为 `chunk` 或 `symbol`，并返回该类型的主标识、`score`、字段存在但可按附录 F 规则为 `null` 的 `rerank_score`、非空数组 `recall_channels[]`、治理与版本字段及 `snapshot_url`；`chunk` 命中以 `chunk_id` 为主标识并必须带 `document_id/revision_id`，`symbol` 命中以 `symbol_id` 为主标识，`chunk_id` 可为空，关联文档存在时才要求 `document_id/revision_id`。来源追踪字段按 `source_kind` 条件必填：Git 使用 `upstream_url/source_commit`，人工外部使用 `upstream_url/manual_revision`，人工内部使用 `manual_revision`。文档搜索、组件/规范视图和 AI 内部工具 MUST 使用同一契约，不得为 AI 单独维护检索字段集。 |
+| SEA-014 | P0 | 统一通用检索服务 MUST 使用同一版本化响应契约（附录 F）。每条命中的 `result_kind` 必须为 `chunk` 或 `symbol`，并返回该类型的主标识、`score`、字段存在但可按附录 F 规则为 `null` 的 `rerank_score`、非空数组 `recall_channels[]`、治理与版本字段及 `snapshot_url`；`chunk` 命中以代表切片的 `chunk_id` 为证据定位主标识，必须带 `document_id/revision_id` 与整数 `document_match_count >= 1`，`symbol` 命中以 `symbol_id` 为主标识且 `document_match_count=null`，`chunk_id` 可为空，关联文档存在时才要求 `document_id/revision_id`。来源追踪字段按 `source_kind` 条件必填：Git 使用 `upstream_url/source_commit`，冻结外部文件使用 `upstream_url/fetched_at`，人工外部使用 `upstream_url/manual_revision`，人工内部使用 `manual_revision`。文档搜索、组件/规范视图和 AI 内部工具 MUST 使用同一契约，不得为 AI 单独维护检索字段集。 |
 | SEA-015 | P0 | 索引期与查询期 MUST 使用同一版本化文本标准化管线，至少定义：中文分词器与自定义词典（含 ArkTS/ArkUI 术语）；驼峰与下划线拆分且保留原形；装饰器 `@` 前缀不得被丢弃；错误码、十六进制、版本号、包名（如 `@ohos.arkui.UIContext`）作为整体 token 保留；大小写与全半角归一。分词器变更 MUST 触发受影响派生检索索引重建并重跑评测集，不得据此重新摄取语料、重建 P2 知识事实或解冻 P3。 |
 | SEA-016 | P0 | 最低相关阈值（SEA-009）与“为何命中”（SEA-011）MUST 在与索引一致的字段上计算。若索引的是含标题与标题路径的检索文本，则阈值不得改在正文上计算。实测表明字段不一致会使标题/标题路径命中的错误码类文档被全部误剔（error_code 子类 Hit@3 从 1.0 降至 0.25），属于会直接破坏 SEA-009 验收的缺陷。阈值的分母 MUST 是**判定单元**（标识符拆分出的子词只能用于召回，不得充当相关性证据），且候选 MUST 包含查询中文档频率最低的那个判定单元。实测：仅靠覆盖率时，语料外查询只需凑齐四个通用中文词即可越过阈值（“React Native 桥接 原生模块 注册”达 4/6），IDF 加权仍不足以分离（实测 0.66/0.68）。 |
 | SEA-017 | P0 | P4 MUST 提供与 `index_release_id` 绑定、满足附录 F 的版本化检索能力声明，至少公开当前可用召回通道、过滤维度及操作符、未知值策略、最大返回量、是否启用重排和对应契约版本。调用方只能请求声明为支持的能力；不支持能力必须得到附录 F 冻结的显式错误或降级标记，不得静默忽略。 |
@@ -599,11 +601,12 @@ v1.2 当时记录的闭合校验：裁剪前 1,081 个有效仓库 − 127 重�
 
 ### 9.2 每条可展示知识的必需元数据
 
-必需字段按来源类型使用条件必填矩阵。所有内容必须有内部 `snapshot_url`。Git 来源必须记录固定 commit、commit 时间和该 revision 的上游链接；人工外部资料必须记录原始 URL，但不得伪造 Git commit；内部原创允许外部 URL 与 Git 字段为 `null`，并明确标记 `not_applicable`。人工 revision、作者和人工编辑时间仅对人工内容必填；AI 草稿使用生成时间和证据 revision。`missing`、`pending_admin` 与 `not_applicable` MUST 区分统计，外部内容的必填来源链接未解决时不得发布。
+必需字段按来源类型使用条件必填矩阵。所有内容必须有内部 `snapshot_url`。Git 来源必须记录固定 commit、commit 时间和该 revision 的上游链接；冻结外部文件（`file_external`）必须以经批准的逐附件 SHA-256 同时校验文件清单与冻结原文件，记录单附件的官方下载 URL 和实际抓取时间；release 列表页不能代替单附件链接，且不得伪造 Git commit 或人工 revision。人工外部资料必须记录原始 URL 与人工 revision；内部原创允许外部 URL 与 Git 字段为 `null`，并明确标记 `not_applicable`。人工 revision、作者和人工编辑时间仅对人工内容必填；AI 草稿使用生成时间和证据 revision。`missing`、`pending_admin` 与 `not_applicable` MUST 区分统计，外部内容的必填来源链接未解决时不得发布。
 
 | `source_kind` | `upstream_url` / 状态 | Git commit / commit 时间 | `fetched_at` | 人工或生成字段 | 正式发布审核状态 |
 |---|---|---|---|---|---|
 | `git` | 必填；`resolved` | 必填 | 必填 | `not_applicable` | `not_applicable`；以来源准入和许可批准为门禁 |
+| `file_external` | 经批准 SHA-256 验证的单附件官方下载 URL 必填；`resolved` | `not_applicable` | 必填 | `not_applicable` | `not_applicable`；以来源准入和许可批准为门禁 |
 | `manual_external` | 原始 URL 必填；`resolved` | `not_applicable` | `not_applicable`，除非系统实际抓取 | uploader、author、manual revision、edited_at 必填 | `approved` |
 | `manual_internal` | `null`；`not_applicable` | `not_applicable` | `not_applicable` | uploader、author、manual revision、edited_at 必填 | `approved` |
 | `ai_draft` | `null`；`not_applicable` | 自身字段 `not_applicable`，底层证据另行记录 | `not_applicable` | generated_at、模型/提示版本、证据 revision 必填 | 草稿可为 `pending`；进入正式发布必须 `approved` |
@@ -824,12 +827,12 @@ v1.2 当时记录的闭合校验：裁剪前 1,081 个有效仓库 − 127 重�
 |---|---:|---|---|
 | AC-SEA-01 | P0 | SEA-003~007 | 每条结果正确显示标题、摘要、命中位置、版本、状态、来源和时间，并可定位到固定来源。 |
 | AC-SEA-02 | P0 | SEA-004,SEA-017 | 平台、API Level、ArkTS 版本、语言、文档类型、来源等级和生命周期七个核心过滤器在 M1 均处于启用状态，逐项过滤后的所有结果符合条件，`unknown` 的严格排除与显式包含/警告符合 §9.2。SDK 与发布时间逐项核对当前发布能力矩阵：复算 `covered_count/applicable_count` 与 `measured_coverage`，声明启用时必须达到 95% 且通过正确性测试，未达门槛时必须在 UI/API 中隐藏或禁用并登记缺口。过滤索引构建前后 P1 摄取产物、P2 知识事实和 P3 冻结资产不变。 |
-| AC-SEA-03 | P0 | SEA-008 | 同一去重簇在 Top 10 最多显示一个主结果，镜像可展开查看。 |
+| AC-SEA-03 | P0 | SEA-008 | 构造同一文档多个合格切片及跨文档同簇镜像：主结果区与探索区各自最多展示一条该文档结果，并保留区内重排最高的代表切片；同一去重簇在 Top 10 最多显示一个主结果，镜像可展开查看。 |
 | AC-SEA-04 | P0 | SEA-009 | 无足够相关内容时少返回或零返回并提示补充信息；低于版本化阈值的内容不进入主结果，也不用于凑数。 |
 | AC-SEA-05 | P0 | SEA-001,SEA-014,SEA-017 | 使用分别只能由关键词、符号或语义通道召回的固定查询，三个通道均产生正确候选；再用同时依赖至少两种通道的冻结查询验证混合结果合并后的 `recall_channels[]`。M1 `SearchCapabilities.rerank_enabled=true`，所有主结果 `rerank_score` 非空；冻结样本中至少一个相关结果经重排上升，且全套评测的重排后 nDCG@10 不低于重排前。 |
 | AC-SEA-06 | P0 | SEA-002 | 同一文档发布后，文档搜索、组件/规范视图和 AI 内部工具通过统一通用检索共享相同 `document_id`、revision 与知识快照，不得产生独立事实副本。检查页面清单、HTTP 路由、服务注册、索引别名和配置后，独立场景搜索页面、API、服务与索引数量均为 0。 |
 | AC-SEA-07 | P0 | SEA-010 | 使用当前正式、旧版、候选、实现和社区配对样本，验证默认优先级及版本不匹配警告。 |
-| AC-SEA-08 | P0 | SEA-003,005 | 逐项验证默认 10 条及 5/10/20 返回量，并覆盖中文、英文、驼峰、下划线、装饰器、错误码、日志和代码符号查询。 |
+| AC-SEA-08 | P0 | SEA-003,005 | 逐项验证默认 10 条及 5/10/20 返回量，文档类 Top-K 按不同 `document_id`、符号类按不同 `symbol_id` 计数；并覆盖中文、英文、驼峰、下划线、装饰器、错误码、日志和代码符号查询。 |
 | AC-SEA-09 | P0 | SEA-009 | 冻结无答案集正确无结果率 ≥90%，冻结可回答集错误零结果率 ≤5%；探索性低相关结果与主结果明确隔离。 |
 | AC-SEA-10 | P0 | SEA-013 | 在文档搜索框中分别粘贴普通原文档 URL、固定 commit URL、带查询参数或锚点的同一 URL，规范化后对应 Wiki 文章均应位于 Top 1，并显示正确版本、`snapshot_url` 与 `upstream_url`；粘贴未收录 URL 时明确提示未收录且不得返回错误映射。 |
 | AC-UI-01 | P0 | UI-001~003 | 文档页显示目录、版本、权威等级、状态、来源、时间和相关资料；候选、过时、社区和 AI 草稿标识不可混淆。 |
@@ -908,9 +911,9 @@ v1.2 当时记录的闭合校验：裁剪前 1,081 个有效仓库 − 127 重�
 | AC-DAT-14 | P0 | DAT-016~016c | 使用包含 `@since`、`@deprecated`+`@useinstead`、`@crossplatform`、`@stagemodelonly`、可解析复合版本和不可解析显式版本的声明样本，以及只能从目录/文本推断版本的样本，逐条校对 `version_status`（含 `explicit_unparsed`）、证据类型、`arkts_language_version` 与 `corpus_dialect`；严格版本过滤排除 `explicit_unparsed/unknown`，显式包含时显示警告。 |
 | AC-DAT-15 | P0 | DAT-017~018 | 对 `.d.ts`、`.d.ets`、`*.static.d.ets` 和 `.ets` 工程文件分别抽取符号；声明文件符号签名逐字正确且 `extraction_mode = declaration`；包含 `struct`/`build()`/自定义装饰器的 `.ets` 样本不得导致管线中断，降级样本正确标记且不参与精确符号匹配；降级比例单独报告。 |
 | AC-DAT-16 | P0 | DAT-019~020 | 使用 `zh-cn/<path>` 与 `en/<path>` 镜像对验证翻译关系由结构证据建立、双向可跳转且未合并正文；M1 验证 `snapshot_url` 在人工文档发布、修订、撤回、废弃和归档后均可解析并显示正确状态，V1 再验收上游 Git 删除。 |
-| AC-SEA-11 | P0 | SEA-007,SEA-014 | 文档搜索、组件/规范视图和 AI 内部工具以相同查询模式调用统一通用检索服务时，响应字段均满足附录 F 契约；`chunk` 命中的 `chunk_id` 与 `document_id/revision_id`、`symbol` 命中的 `symbol_id` 及符号展示字段在各调用方一致。分别用 Git、人工外部、人工内部来源逐项验证 `source_id/source_kind/repo_path/file_path/source_commit/manual_revision` 的条件必填/空值规则，以及 `rerank_score=null` 规则。 |
+| AC-SEA-11 | P0 | SEA-007,SEA-014 | 文档搜索、组件/规范视图和 AI 内部工具以相同查询模式调用统一通用检索服务时，响应字段均满足附录 F 契约；`chunk` 命中的代表 `chunk_id`、`document_id/revision_id` 与 `document_match_count`、`symbol` 命中的 `symbol_id` 及符号展示字段在各调用方一致。验证 `document_match_count` 只统计本次已观测且进入同一区域的该文档切片，`chunk >= 1`、`symbol=null`，不把另一响应区域或尚未读取的后端候选计入。分别用 Git、冻结外部文件、人工外部、人工内部来源逐项验证 `source_id/source_kind/repo_path/file_path/source_commit/manual_revision/timestamps.fetched_at` 的条件必填/空值规则，以及 `rerank_score=null` 规则。 |
 | AC-SEA-12 | P0 | SEA-015 | 使用中文、驼峰、下划线、`@` 装饰器、十六进制错误码、包名和全角输入样本验证索引期与查询期使用同一 analyzer 版本，分词结果与冻结预期一致。 |
-| AC-SEA-13 | P0 | SEA-003,SEA-014,SEA-017 | 分别请求 5/10/20 条并构造更多合格结果：`requested_limit` 与 `returned` 正确且 `returned == results.length <= requested_limit`，正常执行会继续取候选直至证明存在第 K+1 条合格结果或候选耗尽，普通 Top-K 仅设置精确布尔 `has_more` 而 `service_truncated=false`。注入后端硬上限、可返回部分结果的超时或部分通道失败时，验证 `observed_candidates` 精确、`total_candidates/total_candidates_relation` 为合法的精确值/下界/未知组合，`service_truncation_reason` 命中附录 F 冻结枚举，且 `has_more` 有证据时为真、否则为 `null`、绝不为假。能力声明的 `contract_version/index_release_id` 与响应的 `capabilities_version/index_release_id` 绑定，实际通道、过滤操作符、最大返回量和重排状态一致；不支持能力返回冻结的错误码或 `degradation_notices[]`，不得静默忽略。 |
+| AC-SEA-13 | P0 | SEA-003,SEA-014,SEA-017 | 分别请求 5/10/20 条并构造更多合格结果：`requested_limit` 与 `returned` 正确且 `returned == results.length <= requested_limit`，正常执行会继续取候选直至证明存在第 K+1 个文档级折叠后的合格主结果或候选耗尽；同一文档的额外切片不得制造 K+1，普通 Top-K 仅设置精确布尔 `has_more` 而 `service_truncated=false`。注入后端硬上限、可返回部分结果的超时或部分通道失败时，验证 `observed_candidates` 精确、`eligible_observed` 按最终文档级折叠集合计数、`total_candidates/total_candidates_relation` 为合法的精确值/下界/未知组合，`service_truncation_reason` 命中附录 F 冻结枚举，且 `has_more` 有文档级 K+1 证据时为真、否则为 `null`、绝不为假。能力声明的 `contract_version/index_release_id` 与响应的 `capabilities_version/index_release_id` 绑定，实际通道、过滤操作符、最大返回量和重排状态一致；不支持能力返回冻结的错误码或 `degradation_notices[]`，不得静默忽略。 |
 | AC-SEA-14 | P0 | SEA-009,SEA-011,SEA-016 | 使用只能由标题/标题路径命中的错误码、API 和中文词样本，逐条证明索引、最低相关阈值与 `match_reason` 使用同一版本化分析字段；正确标题命中不得因改用正文计算阈值而被剔除，字段不一致时契约测试必须失败。 |
 | AC-GAP-01 | P0 | §3.4 | 查询 HarmonyOS 专有能力或显式选择 HarmonyOS 平台时，搜索结果页与 AI 输出均显示口径差异提示；粘贴 `developer.huawei.com` 文档 URL 时提示未收录且不产生错误映射。 |
 | AC-EVA-01 | P0 | EVA-001~005 | 评测集以版本化对象存储并可一键回放；隐藏集对无权角色不可读且访问产生审计；两名标注者一致性指标已记录且达到附录 B 阀值。 |
@@ -1053,29 +1056,32 @@ MVP 只有同时满足以下条件才可验收：
 
 ## 附录 F 检索响应、能力与错误契约（SEA-014 / SEA-017）
 
-M1 目标契约版本冻结为 `search-contract-2.0.0`，并 MUST 写入发布清单。相对现有 `search-contract-1.0.0`，本版本删除场景专用 `missing_evidence_types`，增加命中类型与条件主键规则，用 `requested_limit/has_more/service_truncated` 取代含义混杂的 `truncated`，并把 SEA-009 的探索性区域正式定义为 `exploratory[]`，因此属于主版本升级。后续字段缺失或语义变更同样视为破坏性变更。调用方身份（文档搜索 / 组件规范视图 / AI 内部工具）不属于响应字段，只作为内部诊断记录在 `search_queries.entry_type`：一旦进入响应，就会出现按调用方裁剪字段的实现，而那正是 SEA-014 禁止的。
+`search-contract-2.0.0` 是 P4 冻结的历史基线：它相对 `search-contract-1.0.0` 删除场景专用 `missing_evidence_types`，增加命中类型与条件主键规则，用 `requested_limit/has_more/service_truncated` 取代含义混杂的 `truncated`，并把 SEA-009 的探索性区域正式定义为 `exploratory[]`，因此属于主版本升级。当前 M1 目标契约为 `search-contract-2.1.0`，并 MUST 写入发布清单；它在 2.0 的字段和区域语义上新增必填 `document_match_count`，并把用户可见的文档类 Top-K、`eligible_observed` 与 `has_more` 明确为 `document_id` 级折叠，属于向前不兼容客户端需要重新生成类型的次版本变更。后续字段缺失或语义变更同样视为破坏性变更。调用方身份（文档搜索 / 组件规范视图 / AI 内部工具）不属于响应字段，只作为内部诊断记录在 `search_queries.entry_type`：一旦进入响应，就会出现按调用方裁剪字段的实现，而那正是 SEA-014 禁止的。
+
+同一契约支持两种受控查询模式：公开 `/v1/search`、`document_search` 使用文档粒度；仅 AIService 内部的 `ai_search` 使用证据切片粒度，以免折叠掉跨章节回答所需上下文。两者经过同一 `_execute`、权限闸门、阈值、融合、重排和字段装配，区别只在最终展示粒度与对应 K+1 计数；公开请求不能通过 `caller` 切换到内部模式。
 
 | 字段 | 说明 |
 |---|---|
 | `contract_version` | 契约版本号。 |
-| `query_id` | 本次检索调用标识，用于诊断与 AI 草稿留证；AI 草稿记录全部轮次的所有 `query_id`。 |
+| `query_id` | 本次检索调用标识，用于诊断与 AI 草稿留证；AI 草稿记录全部轮次的所有 `query_id`。确定性指纹必须包含文档/证据切片结果粒度，但不得把调用方身份本身作为响应字段。 |
 | `capabilities_version` | 本次调用所依据的 `SearchCapabilities` 版本，必须与命中的 `index_release_id` 绑定。 |
 | `knowledge_snapshot_id` / `index_release_id` | 命中所属知识快照与索引发布编号。 |
-| `requested_limit` / `returned` | 请求的正常 Top-K 上限与实际返回的可展示主结果数。正常执行 MUST 继续读取候选，直到证明存在第 K+1 条通过权限、版本规则、最低相关阈值且经 SEA-008 去重簇折叠后的不同主结果，或证明候选耗尽；同簇镜像/历史版本只供展开，不计作 K+1。普通返回量限制不构成服务截断。 |
-| `results[]` | 必填主结果数组，`returned == results.length <= requested_limit`；零结果时返回空数组。数组内每项必须是不同类型主键且经 SEA-008 折叠后的可展示主结果，同簇镜像/历史版本不得混入本数组占用 Top-K。 |
+| `requested_limit` / `returned` | 请求的正常 Top-K 上限与实际返回的可展示主结果数。正常执行 MUST 继续读取候选，直到按本次查询粒度证明存在第 K+1 个通过权限、版本规则、最低相关阈值与去重簇处理的结果，或证明候选耗尽。公开文档模式中同一文档的其它切片不计作 K+1；AI 证据模式中不同 `chunk_id` 分别计数。普通返回量限制不构成服务截断。 |
+| `results[]` | 必填主结果数组，`returned == results.length <= requested_limit`；零结果时返回空数组。公开文档模式中各元素必须具有不同 `document_id`，并保留该文档最终排名最高的切片作为标题、章节、摘要与定位代表；AI 证据模式允许同一 `document_id` 的不同 `chunk_id` 同时出现。符号类元素按 `symbol_id` 独立展示；两种模式均继续执行去重簇处理。 |
 | `exploratory[]` | 必填数组，可为空。元素结构与 `results[]` 完全一致，只包含通过当前用户权限与许可闸门、但低于 SEA-009 最低相关阈值的命中。UI MUST 将其置于独立区域并明确警告，不得与主结果混排。该数组 MUST NOT 计入 `returned`、`eligible_observed` 与 `has_more`——这三项只描述主结果；探索性内容也不得用于证明存在第 K+1 条。 |
-| `observed_candidates` / `eligible_observed` | `observed_candidates` 是 SearchService 实际接收后先通过当前用户权限与许可闸门、再按 `chunk_id/symbol_id` 主键合并的候选数；`eligible_observed` 是其中继续通过版本规则和最低相关阈值、再按 `dedup_cluster_id` 折叠为每簇一个主结果后的可展示主结果数。二者始终是用户可见已观测集合的精确非负整数，且 `returned <= eligible_observed <= observed_candidates`。权限过滤前的后端计数只能进入受限内部指标，不得出现在响应或由响应差值推断。 |
+| `observed_candidates` / `eligible_observed` | `observed_candidates` 是 SearchService 实际接收后先通过当前用户权限与许可闸门、再按 `chunk_id/symbol_id` 主键合并的候选数；`eligible_observed` 是其中继续通过版本规则和最低相关阈值及去重簇处理后的可展示主结果数，公开文档模式再按 `document_id` 折叠，AI 证据模式按不同 `chunk_id` 计数。二者始终是已观测集合的精确非负整数，且 `returned <= eligible_observed <= observed_candidates`。权限过滤前的后端计数只能进入受限内部指标，不得出现在响应或由响应差值推断。 |
 | `total_candidates` / `total_candidates_relation` | 全部请求通道中通过当前用户权限、许可与请求过滤后、服务阈值前的去重候选总数及其精度。`relation=eq` 时为精确值；`relation=gte` 时为已证明下界；`relation=unknown` 时 `total_candidates=null`。无法在不泄露不可见内容的前提下计算时必须使用 `unknown/null`，不得用权限前计数或已返回条数冒充总数。 |
-| `has_more` | 是否已证明至少还有一条通过服务规则、属于不同去重簇且未因 Top-K 返回的可展示主结果。`service_truncated=false` 时 MUST 为精确布尔值；`service_truncated=true` 时，有已观测第 K+1 条此类结果或后端证明时为 `true`，否则 MUST 为 `null`，不得在结果可能不完整时返回 `false`。同簇镜像/历史版本不改变该值。 |
+| `has_more` | 是否已证明至少还有一个通过服务规则、按本次查询粒度处理后且未因 Top-K 返回的可展示主结果。`service_truncated=false` 时 MUST 为精确布尔值；`service_truncated=true` 时，有已观测的第 K+1 个结果或后端证明时为 `true`，否则 MUST 为 `null`，不得在结果可能不完整时返回 `false`。公开文档模式中同文档其它切片不改变该值；AI 证据模式中不同 `chunk_id` 可构成后续证据。 |
 | `threshold_version` | 所用最低相关阈值版本。 |
 | `results[].result_kind` | 仅允许 `chunk` 或 `symbol`，决定主标识与条件必填规则。 |
-| `results[].document_id` / `revision_id` / `chunk_id` | `chunk` 命中三者必填且以 `chunk_id` 为去重主键；`symbol` 命中的 `chunk_id` 可为 `null`，只有关联到已发布文档时才填写且必须同时填写 `document_id/revision_id`。 |
+| `results[].document_id` / `revision_id` / `chunk_id` | `chunk` 命中三者必填；`chunk_id` 定位折叠后排名最高的代表切片，`document_id` 是同一区域内文档折叠主键。`symbol` 命中的 `chunk_id` 可为 `null`，只有关联到已发布文档时才填写且必须同时填写 `document_id/revision_id`。 |
+| `results[].document_match_count` | 只表示 SearchService **本次请求已观测且进入该结果所在同一区域**的该 `document_id` 切片数，不是文档总切片数，也不得推断尚未读取的后端候选或另一响应区域。`chunk` 命中必填且为 `>= 1` 的整数；`symbol` 命中必须为 `null`。`results[]` 与 `exploratory[]` 分别计数。 |
 | `results[].symbol_id` | `symbol` 命中必填并作为去重主键；`chunk` 命中必须为 `null`。同一主键经多个通道命中时合并为一条结果。 |
 | `results[].symbol_name` / `symbol_kind` / `signature` / `runtime_flavor` | `symbol` 命中四字段必须存在，`symbol_name/symbol_kind` 非空；`signature/runtime_flavor` 只有在该符号确实不适用或事实源未知时可为 `null`。`chunk` 命中四字段必须为 `null`。 |
 | `results[].title` / `section_path` / `snippet` / `highlights` | 标题、章节层级路径、摘要与高亮。 |
 | `results[].locator` | `page`、`line_start`/`line_end` 或 `anchor`，用于精确定位。 |
-| `results[].source_id` / `source_kind` | 来源稳定标识与类型；类型仅允许 `git`、`manual_external`、`manual_internal`、`ai_draft`，所有命中必填。 |
-| `results[].repo_path` / `file_path` / `manual_revision` | Git 命中必须填写 `repo_path` 与仓库相对 `file_path`，`manual_revision=null`；人工来源必须填写来源内逻辑 `file_path` 与 `manual_revision`，`repo_path=null`；`ai_draft` 使用 `revision_id` 与 `snapshot_url` 追踪，三字段可为 `null`。不得暴露宿主机绝对路径。 |
+| `results[].source_id` / `source_kind` | 来源稳定标识与类型；类型仅允许 `git`、`file_external`、`manual_external`、`manual_internal`、`ai_draft`，所有命中必填。 |
+| `results[].repo_path` / `file_path` / `manual_revision` | Git 与冻结外部文件命中必须填写逻辑 `repo_path` 与来源相对 `file_path`，`manual_revision=null`；人工来源必须填写来源内逻辑 `file_path` 与 `manual_revision`，`repo_path=null`；`ai_draft` 使用 `revision_id` 与 `snapshot_url` 追踪，三字段可为 `null`。不得暴露宿主机绝对路径。 |
 | `results[].score` / `rerank_score` / `recall_channels[]` | 综合分、重排分与实际参与该命中的召回通道非空数组（元素仅允许 `keyword` / `symbol` / `vector`）。`rerank_score` 字段必须存在；当前能力声明 `rerank_enabled=false` 时其值必须为 `null`，启用时必须为冻结归一化口径内的非空数值且分数越高越优。最终顺序始终由 SearchService 确定。 |
 | `results[].match_reason` | 命中原因（SEA-011），M1 可为空但字段必须存在。 |
 | `results[].authority_level` / `lifecycle_state` / `license_status` | 权威等级、生命周期状态与授权状态。 |
@@ -1084,7 +1090,7 @@ M1 目标契约版本冻结为 `search-contract-2.0.0`，并 MUST 写入发布�
 | `results[].doc_type` / `language` / `translation_of` | 文档类型、语言与翻译关系。 |
 | `results[].dedup_cluster_id` / `is_primary` | 去重簇标识与是否主结果；`dedup_cluster_id=null` 时按该命中的类型主键视为独立簇，不得把所有空簇合并。 |
 | `results[].snapshot_url` | 内部固定链接，必填。 |
-| `results[].upstream_url` / `upstream_url_status` | Git 和人工外部来源按 §9.2 必填并为 `resolved`；内部原创与 AI 草稿置 `null` 并标 `not_applicable`。 |
+| `results[].upstream_url` / `upstream_url_status` | Git、冻结外部文件和人工外部来源按 §9.2 必填并为 `resolved`；内部原创与 AI 草稿置 `null` 并标 `not_applicable`。 |
 | `results[].source_commit` / `source_commit_committed_at` | 仅 `source_kind=git` 必填；其他来源必须为 `null`，人工修订由 `manual_revision` 表达。 |
 | `results[].timestamps` | `upstream_modified_at`、`fetched_at`、`indexed_at`、`manual_edited_at`、`last_checked_at`；各字段按 §9.2 的来源类型矩阵判定必填或 `not_applicable`。 |
 | `results[].extraction_mode` / `symbol_confidence` | 符号类结果必填（DAT-018）。 |

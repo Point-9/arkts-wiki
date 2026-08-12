@@ -59,6 +59,51 @@ def store(tmp_path):
                     "translation_key": "application-dev/ui/layout.md",
                     "lifecycle_state": "published",
                     "snapshot_url": "/doc/d-en@r-en",
+                    "upstream_url": (
+                        "https://gitcode.com/openharmony/docs/blob/abc123/"
+                        "en/application-dev/ui/layout.md"
+                    ),
+                    "upstream_url_status": "resolved",
+                },
+                {
+                    "document_id": "d-guide",
+                    "revision_id": "r-guide",
+                    "repo_path": "official/openharmony_gitcode/docs",
+                    "file_path": "en/application-dev/ui/guide.md",
+                    "title": "Guide",
+                    "language": "en",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/d-guide@r-guide",
+                },
+                {
+                    "document_id": "d-parent",
+                    "revision_id": "r-parent",
+                    "repo_path": "official/openharmony_gitcode/docs",
+                    "file_path": "en/application-dev/other.md",
+                    "title": "Other",
+                    "language": "en",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/d-parent@r-parent",
+                },
+                {
+                    "document_id": "d-duplicate-a",
+                    "revision_id": "r-duplicate-a",
+                    "repo_path": "official/openharmony_gitcode/docs",
+                    "file_path": "en/application-dev/ui/duplicate.md",
+                    "title": "Duplicate A",
+                    "language": "en",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/d-duplicate-a@r-duplicate-a",
+                },
+                {
+                    "document_id": "d-duplicate-b",
+                    "revision_id": "r-duplicate-b",
+                    "repo_path": "official/openharmony_gitcode/docs",
+                    "file_path": "en/application-dev/ui/duplicate.md",
+                    "title": "Duplicate B",
+                    "language": "en",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/d-duplicate-b@r-duplicate-b",
                 },
             ],
         )
@@ -301,3 +346,94 @@ class TestUrlResolution:
             UrlResolution(
                 status="not_indexed", normalized_url="https://x/y", document={"document_id": "d"}
             )
+
+
+class TestDocumentLinkResolution:
+    def test_relative_paths_are_resolved_exactly_and_keep_order(self, library):
+        result = library.resolve_links(
+            "d-en",
+            ["guide.md?view=full#usage", "../other.md", "missing.md"],
+        ).to_dict()
+
+        assert result["document_id"] == "d-en"
+        assert [item["source_href"] for item in result["links"]] == [
+            "guide.md?view=full#usage",
+            "../other.md",
+            "missing.md",
+        ]
+        resolved, parent, missing = result["links"]
+        assert resolved == {
+            "source_href": "guide.md?view=full#usage",
+            "kind": "relative",
+            "status": "resolved",
+            "resolved_href": "/documents/d-guide#usage",
+            "target_document_id": "d-guide",
+            "fragment": "usage",
+            "fallback_href": (
+                "https://gitcode.com/openharmony/docs/blob/abc123/"
+                "en/application-dev/ui/guide.md?view=full#usage"
+            ),
+            "message": "目标文档已通过仓库路径精确解析。",
+        }
+        assert parent["target_document_id"] == "d-parent"
+        assert missing["status"] == "target_missing"
+        assert missing["resolved_href"] is None
+        assert missing["fallback_href"].endswith(
+            "/en/application-dev/ui/missing.md"
+        )
+
+    def test_ambiguous_relative_path_is_not_guessed(self, library):
+        item = library.resolve_links("d-en", ["duplicate.md"]).links[0]
+        assert item.status == "ambiguous"
+        assert item.target_document_id is None
+        assert item.resolved_href is None
+        assert item.fallback_href.endswith("/en/application-dev/ui/duplicate.md")
+
+    def test_registered_http_url_can_resolve_to_an_internal_document(self, library):
+        url = (
+            "https://gitcode.com/openharmony/docs/blob/main/"
+            "en/application-dev/ui/guide.md#usage"
+        )
+        item = library.resolve_links("d-en", [url]).links[0]
+        assert item.kind == "external"
+        assert item.status == "resolved"
+        assert item.resolved_href == "/documents/d-guide#usage"
+        assert item.fallback_href == url
+
+    def test_unknown_http_url_stays_external(self, library):
+        url = "https://example.com/guide.md#usage"
+        item = library.resolve_links("d-en", [url]).links[0]
+        assert item.status == "external"
+        assert item.resolved_href == url
+        assert item.fallback_href == url
+        assert item.target_document_id is None
+
+    def test_fragment_only_link_stays_on_the_source_document(self, library):
+        item = library.resolve_links("d-en", ["#basic-concepts"]).links[0]
+        assert item.kind == "same_page"
+        assert item.status == "same_page"
+        assert item.resolved_href == "#basic-concepts"
+        assert item.target_document_id == "d-en"
+        assert item.fallback_href.endswith("layout.md#basic-concepts")
+
+    @pytest.mark.parametrize(
+        "href",
+        [
+            "javascript:alert(1)",
+            "data:text/plain,hello",
+            "//evil.example/x.md",
+            "folder\\target.md",
+            "../../../../escape.md",
+            "bad\npath.md",
+        ],
+    )
+    def test_unsafe_links_are_invalid(self, library, href):
+        item = library.resolve_links("d-en", [href]).links[0]
+        assert item.kind == "invalid"
+        assert item.status == "invalid"
+        assert item.resolved_href is None
+        assert item.fallback_href is None
+
+    def test_unknown_source_document_fails_loudly(self, library):
+        with pytest.raises(ConfigurationError, match="不存在"):
+            library.resolve_links("nope", ["guide.md"])

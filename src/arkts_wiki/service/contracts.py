@@ -1,4 +1,4 @@
-"""检索响应契约 `search-contract-2.0.0`（SRS 附录 F / SEA-014 / SEA-017）。
+"""检索响应契约 `search-contract-2.1.0`（SRS 附录 F / SEA-014 / SEA-017）。
 
 契约是**版本化对象**：字段缺失或语义变更视为破坏性变更，必须提升
 :data:`CONTRACT_VERSION` 并写入发布清单。
@@ -25,23 +25,23 @@ from typing import Any
 from ..values import Locator, Timestamps
 
 __all__ = [
-    "CONTRACT_VERSION",
+    "CALLERS",
+    "CALLER_AI_TOOL",
     "CALLER_DOCUMENT_SEARCH",
     "CALLER_REFERENCE_VIEW",
-    "CALLER_AI_TOOL",
-    "CALLERS",
+    "CONTRACT_VERSION",
     "RESULT_KIND_CHUNK",
     "RESULT_KIND_SYMBOL",
     "SOURCE_KINDS",
     "VERSION_STATUSES",
-    "Locator",
-    "Timestamps",
     "DegradationNotice",
+    "Locator",
     "SearchHit",
     "SearchResponse",
+    "Timestamps",
 ]
 
-CONTRACT_VERSION = "search-contract-2.0.0"
+CONTRACT_VERSION = "search-contract-2.1.0"
 
 # 调用方身份是**诊断信息**，不是契约字段。SEA-014 要求四个调用方共用同一契约；
 # 把调用方写进响应会立刻招来「按 entry 裁剪字段」的实现，而那正是被禁止的。
@@ -53,7 +53,13 @@ CALLERS = (CALLER_DOCUMENT_SEARCH, CALLER_REFERENCE_VIEW, CALLER_AI_TOOL)
 RESULT_KIND_CHUNK = "chunk"
 RESULT_KIND_SYMBOL = "symbol"
 
-SOURCE_KINDS = ("git", "manual_external", "manual_internal", "ai_draft")
+SOURCE_KINDS = (
+    "git",
+    "file_external",
+    "manual_external",
+    "manual_internal",
+    "ai_draft",
+)
 
 VERSION_STATUSES = (
     "explicit",
@@ -88,6 +94,10 @@ class SearchHit:
     document_id: str | None
     revision_id: str | None
     chunk_id: str | None
+    # 同一文档在本次请求同一响应区域内已观测的切片数：results 统计已通过
+    # 相关性阈值的切片，exploratory 统计低于阈值的切片。文档结果必填；
+    # 符号结果不按文档折叠，因此必须为 null。
+    document_match_count: int | None
     symbol_id: str | None = None
 
     # --- 展示 ---
@@ -170,6 +180,12 @@ class SearchHit:
         ]
         if missing:
             raise ValueError(f"chunk 命中缺少必填标识 {missing}（附录 F）")
+        if (
+            isinstance(self.document_match_count, bool)
+            or not isinstance(self.document_match_count, int)
+            or self.document_match_count < 1
+        ):
+            raise ValueError("chunk 命中的 document_match_count 必须是大于等于 1 的整数")
         present = [
             name
             for name in ("symbol_id", "symbol_name", "symbol_kind", "signature",
@@ -193,6 +209,8 @@ class SearchHit:
             raise ValueError(
                 "符号类结果必须给出 extraction_mode 与 symbol_confidence（DAT-018）"
             )
+        if self.document_match_count is not None:
+            raise ValueError("symbol 命中的 document_match_count 必须为 null")
 
     def is_traceable(self) -> bool:
         """来源可追溯：内部快照链接 + 明确定位（SEA-007 / I4）。"""

@@ -17,7 +17,11 @@ import sqlite3
 import pytest
 
 from arkts_wiki.errors import ConfigurationError
-from arkts_wiki.index.builder import IndexBuilder, ReleaseRegistry
+from arkts_wiki.index.builder import (
+    INDEX_BUILDER_VERSION,
+    IndexBuilder,
+    ReleaseRegistry,
+)
 from arkts_wiki.index.facets import FACETS_TABLE, decode_platforms
 from arkts_wiki.knowledge.store import SqliteKnowledgeStore
 from arkts_wiki.service.capabilities import (
@@ -25,6 +29,7 @@ from arkts_wiki.service.capabilities import (
     CORE_FILTER_FIELDS,
     load_capabilities,
 )
+from arkts_wiki.service.contracts import CONTRACT_VERSION
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -98,6 +103,22 @@ def knowledge_db(tmp_path):
     path = str(tmp_path / "knowledge.db")
     with SqliteKnowledgeStore(path, create=True) as store:
         store.upsert(
+            "source_snapshots",
+            [
+                {
+                    "snapshot_id": "snap-git",
+                    "source_id": "demo_docs",
+                    "repo_path": GIT_REPO,
+                    "source_kind": "git",
+                    "source_commit": "abc123",
+                    "source_commit_committed_at": "2026-01-01T00:00:00+08:00",
+                    "fetched_at": "2026-01-02T00:00:00+08:00",
+                    "remote": "https://example.invalid/docs",
+                    "created_at": "2026-01-02T00:00:00+08:00",
+                }
+            ],
+        )
+        store.upsert(
             "documents",
             [
                 _document("doc-git", GIT_REPO),
@@ -126,8 +147,11 @@ def knowledge_db(tmp_path):
             [
                 {
                     "symbol_id": "sym-1",
+                    "snapshot_id": "snap-git",
                     "repo_path": GIT_REPO,
-                    "file_path": "doc-git.md",
+                    # 故意不与 documents.file_path 匹配：证明符号从
+                    # source_snapshots 回退 provenance，而不依赖偶然的文档联接。
+                    "file_path": "symbol-only.d.ts",
                     "name": "Column",
                     "kind": "component",
                     "api_level": 12,
@@ -198,8 +222,30 @@ class TestFacets:
         _, result = built
         rows = _facet_rows(result.directory)
         assert rows[("chunk", "chunk-git")]["source_kind"] == "git"
-        assert rows[("chunk", "chunk-pdf")]["source_kind"] == "manual_external"
+        assert rows[("chunk", "chunk-pdf")]["source_kind"] == "file_external"
         assert rows[("chunk", "chunk-stray")]["source_kind"] is None
+
+    def test_symbol_provenance_falls_back_to_source_snapshot(
+        self, knowledge_db, capabilities_config
+    ):
+        builder = IndexBuilder(
+            capabilities_config, SOURCES, rules_fingerprint="fp-test"
+        )
+        connection = sqlite3.connect(knowledge_db)
+        connection.row_factory = sqlite3.Row
+        try:
+            symbol = next(
+                row
+                for row in builder._iter_rows(connection)
+                if row.result_kind == "symbol"
+            )
+        finally:
+            connection.close()
+        assert symbol.upstream_url == "https://example.invalid/docs"
+        assert symbol.source_commit == "abc123"
+        assert symbol.source_commit_committed_at == "2026-01-01T00:00:00+08:00"
+        assert symbol.published_at == "2026-01-01T00:00:00+08:00"
+        assert symbol.fetched_at == "2026-01-02T00:00:00+08:00"
 
     def test_sdk_version_is_left_null_rather_than_guessed(self, built):
         _, result = built
@@ -256,11 +302,43 @@ class TestFrozenCapabilities:
 
 
 class TestReleaseGate:
+    def test_valid_git_chunk_and_symbol_satisfy_commit_time_gate(self, built):
+        _, result = built
+        codes = {item["code"] for item in result.blocking_issues}
+        assert "missing_source_commit_committed_at" not in codes
+
+    def test_missing_git_commit_time_still_blocks_the_release(
+        self, knowledge_db, capabilities_config, tmp_path
+    ):
+        with sqlite3.connect(knowledge_db) as connection:
+            connection.execute(
+                "UPDATE documents SET source_commit_committed_at = NULL "
+                "WHERE document_id = 'doc-git'"
+            )
+            connection.execute(
+                "UPDATE source_snapshots SET source_commit_committed_at = NULL "
+                "WHERE snapshot_id = 'snap-git'"
+            )
+
+        builder = IndexBuilder(
+            capabilities_config,
+            SOURCES,
+            rules_fingerprint="fp-test",
+        )
+        result = builder.build(knowledge_db, str(tmp_path / "work"))
+        issue = next(
+            item
+            for item in result.blocking_issues
+            if item["code"] == "missing_source_commit_committed_at"
+        )
+        assert issue["count"] == 2  # chunk-git + sym-1
+
     def test_unresolved_external_link_blocks_the_release(self, built):
         _, result = built
         codes = {item["code"] for item in result.blocking_issues}
         assert "upstream_url_unresolved" in codes
-        assert "missing_manual_revision" in codes
+        assert "missing_fetched_at" in codes
+        assert "missing_manual_revision" not in codes
         assert result.validation_passed is False
 
     def test_unregistered_source_is_reported(self, built):
@@ -279,6 +357,8 @@ class TestReleaseGate:
         assert manifest["validation_passed"] is False
         assert manifest["knowledge_digest"] == result.knowledge_digest
         assert manifest["rules_fingerprint"] == "fp-test"
+        assert manifest["index_builder_version"] == INDEX_BUILDER_VERSION
+        assert manifest["search_contract_version"] == CONTRACT_VERSION
 
 
 class TestDeterminism:
@@ -290,6 +370,17 @@ class TestDeterminism:
         second = builder.build(knowledge_db, str(tmp_path / "w2"))
         assert first.release_id == second.release_id
         assert first.capabilities.to_dict() == second.capabilities.to_dict()
+
+    def test_search_contract_version_participates_in_release_id(
+        self, capabilities_config, monkeypatch
+    ):
+        from arkts_wiki.service import contracts
+
+        builder = IndexBuilder(capabilities_config, SOURCES, rules_fingerprint="fp-test")
+        original = builder._derive_release_id("knowledge-digest")
+        monkeypatch.setattr(contracts, "CONTRACT_VERSION", "search-contract-next")
+        changed = builder._derive_release_id("knowledge-digest")
+        assert changed != original
 
 
 class TestRegistry:

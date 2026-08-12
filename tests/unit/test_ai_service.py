@@ -30,6 +30,7 @@ def hit(chunk_id: str, *, title: str, snippet: str, **overrides) -> SearchHit:
         "document_id": f"doc-{chunk_id}",
         "revision_id": f"rev-{chunk_id}",
         "chunk_id": chunk_id,
+        "document_match_count": 1,
         "title": title,
         "snippet": snippet,
         "section_path": "UI 开发 > 布局",

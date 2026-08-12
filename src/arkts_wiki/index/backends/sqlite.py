@@ -18,10 +18,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import sqlite3
 import threading
+import time
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from ...analysis import TextAnalyzer, default_analyzer
 from ...errors import ConfigurationError
@@ -58,12 +62,12 @@ from .base import (
     ChannelScore,
     ChunkCandidate,
     FilterExpression,
-    TermStatistics,
     SearchBackend,
     SymbolCandidate,
+    TermStatistics,
 )
 
-__all__ = ["SqliteSearchBackend", "build_fts_query", "LICENSE_STATUS_FIELD", "TOTAL_COUNT_CAP"]
+__all__ = ["LICENSE_STATUS_FIELD", "TOTAL_COUNT_CAP", "SqliteSearchBackend", "build_fts_query"]
 
 LICENSE_STATUS_FIELD = "license_status"
 
@@ -71,6 +75,17 @@ LICENSE_STATUS_FIELD = "license_status"
 # 未触顶即精确值（relation=eq），触顶即已证明下界（relation=gte）——
 # 两者都是诚实的；猜一个估计值填进 total_candidates 才不是。
 TOTAL_COUNT_CAP = 1000
+
+# 向量通道的游标链路通常只存活于一次 SearchService.search() 调用内，但服务可能
+# 在证明“第 K+1 篇文档”之前连续取多页。每页重新做 query embedding 与全矩阵点积
+# 会把同一次公开搜索的语义召回成本放大数十倍。这里仅缓存点积结果，不缓存 SQL
+# 行、排序页或最终响应，因此游标偏移、过滤、排序与计数语义均保持不变。
+#
+# token 随首个游标页生成，不按 query 指纹共享，避免两个独立请求互相复用状态；
+# 正常耗尽时立即删除，提前停止的链路再由 TTL/LRU 兜底。8 个 float32 计分数组在
+# 当前 103,840 切片规模下约占 3.2 MiB，不构成不受控的跨请求缓存。
+_VECTOR_CURSOR_CACHE_MAX_ENTRIES = 8
+_VECTOR_CURSOR_CACHE_TTL_SECONDS = 60.0
 
 # 符号通道的分析词项匹配档位。前三档保持 P4 语义（REF-002 精确优先）。
 _SYMBOL_RANK_ANALYZED = 3.0
@@ -90,6 +105,13 @@ class _Column:
     unknown_expr: str
     requires_facets: bool = False
     multi_value: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _VectorScoreCacheEntry:
+    binding: str
+    scores: Any
+    touched_at: float
 
 
 def _version_unknown(column: str, status: str) -> str:
@@ -282,6 +304,8 @@ class SqliteSearchBackend(SearchBackend):
         self._embedder = embedder
         self._vectors: Any = None
         self._vector_ids: list[str] = []
+        self._vector_cache_lock = threading.Lock()
+        self._vector_score_cache: OrderedDict[str, _VectorScoreCacheEntry] = OrderedDict()
 
         self._facets_path = os.path.abspath(facets_path) if facets_path else None
         self._has_facets = False
@@ -306,6 +330,8 @@ class SqliteSearchBackend(SearchBackend):
     # -- 生命周期 -------------------------------------------------------
 
     def close(self) -> None:
+        with self._vector_cache_lock:
+            self._vector_score_cache.clear()
         with self._lock:
             self._conn.close()
 
@@ -410,7 +436,11 @@ class SqliteSearchBackend(SearchBackend):
                     "可用能力见 capabilities()"
                 )
 
-        offsets = self._decode_cursor(request)
+        offsets, vector_cache_id = self._decode_cursor(request)
+        if RECALL_VECTOR in request.channels and vector_cache_id is None:
+            vector_cache_id = secrets.token_urlsafe(12)
+        elif RECALL_VECTOR not in request.channels:
+            vector_cache_id = None
         candidates: list[CandidateBase] = []
         next_offsets: dict[str, int] = {}
         has_more = False
@@ -426,7 +456,9 @@ class SqliteSearchBackend(SearchBackend):
                 rows, channel_total, capped = self._symbol_page(request, offset)
                 built = [self._symbol_candidate(row) for row in rows]
             else:
-                rows, channel_total, capped = self._vector_page(request, offset)
+                rows, channel_total, capped = self._vector_page(
+                    request, offset, cache_id=vector_cache_id
+                )
                 built = [self._chunk_candidate(row, channel=RECALL_VECTOR) for row in rows]
             candidates.extend(built)
             next_offsets[channel] = offset + len(built)
@@ -437,7 +469,14 @@ class SqliteSearchBackend(SearchBackend):
             elif offset + len(built) < channel_total:
                 has_more = True
 
-        cursor = self._encode_cursor(request, next_offsets) if has_more else None
+        if has_more:
+            cursor = self._encode_cursor(
+                request, next_offsets, vector_cache_id=vector_cache_id
+            )
+        else:
+            cursor = None
+            if vector_cache_id is not None:
+                self._discard_vector_score_cache(vector_cache_id)
         return CandidatePage(
             candidates=tuple(candidates),
             observed_candidates=len(candidates),
@@ -452,17 +491,26 @@ class SqliteSearchBackend(SearchBackend):
     def _binding(self, request: CandidateRequest) -> str:
         return hash_parts("cursor", self.backend_id, *request.binding_parts(), length=16)
 
-    def _encode_cursor(self, request: CandidateRequest, offsets: Mapping[str, int]) -> str:
+    def _encode_cursor(
+        self,
+        request: CandidateRequest,
+        offsets: Mapping[str, int],
+        *,
+        vector_cache_id: str | None = None,
+    ) -> str:
+        state: dict[str, Any] = {"b": self._binding(request), "o": dict(offsets)}
+        if vector_cache_id is not None:
+            state["v"] = vector_cache_id
         payload = json.dumps(
-            {"b": self._binding(request), "o": dict(offsets)},
+            state,
             ensure_ascii=False,
             sort_keys=True,
         )
         return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
 
-    def _decode_cursor(self, request: CandidateRequest) -> dict[str, int]:
+    def _decode_cursor(self, request: CandidateRequest) -> tuple[dict[str, int], str | None]:
         if not request.cursor:
-            return {}
+            return {}, None
         try:
             payload = json.loads(base64.urlsafe_b64decode(request.cursor.encode("ascii")))
         except (ValueError, TypeError) as exc:
@@ -472,7 +520,17 @@ class SqliteSearchBackend(SearchBackend):
                 "检索游标与当前请求不匹配。游标绑定发布、查询、过滤与通道集合，"
                 "跨请求复用会返回错位的页（ARCHITECTURE §8）"
             )
-        return {str(key): int(value) for key, value in (payload.get("o") or {}).items()}
+        vector_cache_id = payload.get("v")
+        if vector_cache_id is not None and (
+            not isinstance(vector_cache_id, str)
+            or not vector_cache_id
+            or len(vector_cache_id) > 64
+        ):
+            raise ConfigurationError("检索游标里的向量缓存标识无效")
+        return (
+            {str(key): int(value) for key, value in (payload.get("o") or {}).items()},
+            vector_cache_id,
+        )
 
     # -- 关键词通道 -----------------------------------------------------
 
@@ -627,15 +685,18 @@ class SqliteSearchBackend(SearchBackend):
     # -- 语义通道 -------------------------------------------------------
 
     def _vector_page(
-        self, request: CandidateRequest, offset: int
+        self,
+        request: CandidateRequest,
+        offset: int,
+        *,
+        cache_id: str | None,
     ) -> tuple[list[dict[str, Any]], int, bool]:
         import numpy as np
 
         self._load_vectors()
         if self._vectors is None or not len(self._vector_ids):
             return [], 0, False
-        query_vector = self._embedder.embed([request.query])[0]
-        scores = self._vectors @ query_vector
+        scores = self._vector_scores(request, cache_id)
         # 取远多于 limit 的候选再做过滤：向量通道无法把 SQL 过滤下推到矩阵乘法里，
         # 过滤只能在拿到 id 之后做，取窄了会让过滤后不足 limit 条。
         pool = min(len(scores), max(request.limit * 20, 200) + offset)
@@ -657,6 +718,51 @@ class SqliteSearchBackend(SearchBackend):
                 break
         page = rows[offset : offset + request.limit]
         return page, min(len(rows), TOTAL_COUNT_CAP), len(rows) > TOTAL_COUNT_CAP
+
+    def _vector_scores(self, request: CandidateRequest, cache_id: str | None) -> Any:
+        """返回本条游标链路的全量相似度，只在首个向量页执行点积。"""
+        now = time.monotonic()
+        binding = self._binding(request)
+        if cache_id is not None:
+            with self._vector_cache_lock:
+                self._expire_vector_score_cache(now)
+                entry = self._vector_score_cache.pop(cache_id, None)
+                if entry is not None and entry.binding == binding:
+                    self._vector_score_cache[cache_id] = _VectorScoreCacheEntry(
+                        binding=entry.binding,
+                        scores=entry.scores,
+                        touched_at=now,
+                    )
+                    return entry.scores
+
+        query_vector = self._embedder.embed([request.query])[0]
+        scores = self._vectors @ query_vector
+        if cache_id is not None:
+            stored_at = time.monotonic()
+            with self._vector_cache_lock:
+                self._expire_vector_score_cache(stored_at)
+                self._vector_score_cache[cache_id] = _VectorScoreCacheEntry(
+                    binding=binding,
+                    scores=scores,
+                    touched_at=stored_at,
+                )
+                self._vector_score_cache.move_to_end(cache_id)
+                while len(self._vector_score_cache) > _VECTOR_CURSOR_CACHE_MAX_ENTRIES:
+                    self._vector_score_cache.popitem(last=False)
+        return scores
+
+    def _expire_vector_score_cache(self, now: float) -> None:
+        expired = [
+            cache_id
+            for cache_id, entry in self._vector_score_cache.items()
+            if now - entry.touched_at >= _VECTOR_CURSOR_CACHE_TTL_SECONDS
+        ]
+        for cache_id in expired:
+            self._vector_score_cache.pop(cache_id, None)
+
+    def _discard_vector_score_cache(self, cache_id: str) -> None:
+        with self._vector_cache_lock:
+            self._vector_score_cache.pop(cache_id, None)
 
     def _load_vectors(self) -> None:
         if self._vectors is not None or not self._vector_assets_ready():

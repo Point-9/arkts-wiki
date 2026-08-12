@@ -20,7 +20,25 @@ class TestConfigBundle:
     def test_loads_all_registered_configs(self):
         bundle = ConfigBundle(os.path.join(REPO_ROOT, "config"))
         names = {entry.name for entry in bundle}
-        assert {"ingest_rules.json", "chunking.json", "retrieval.json"} <= names
+        assert {
+            "ingest_rules.json",
+            "chunking.json",
+            "retrieval.json",
+            "corpus_profile.json",
+        } <= names
+        assert bundle.corpus.data == bundle.file("corpus_profile.json").data
+        assert bundle.corpus.version == "corpus-profile-1.0.0"
+        primary = bundle.corpus["primary_documents"]
+        manual = bundle.corpus["manual_documents"]
+        assert primary["repo_path"] == "official/openharmony_gitcode/docs"
+        assert primary["source_commit"] == (
+            "189e0f2ddb93682c9e9d3e493007d35e35d105dd"
+        )
+        assert primary["path_prefix"] == "zh-cn/"
+        assert manual["repo_path_prefix"] == "manual/"
+        assert manual["lifecycle_states"] == ["published"]
+        assert bundle.corpus["preserve_symbols"] is True
+        assert bundle.corpus["release_notes"] == "include_under_primary_prefix"
 
     def test_fingerprint_is_stable(self):
         directory = os.path.join(REPO_ROOT, "config")
@@ -39,7 +57,16 @@ class TestConfigBundle:
         chunking["target_max_chars"] = chunking["target_max_chars"] + 1
         (target / "chunking.json").write_text(json.dumps(chunking, ensure_ascii=False), encoding="utf-8")
 
-        assert ConfigBundle(str(target)).rules_fingerprint != first
+        second = ConfigBundle(str(target)).rules_fingerprint
+        assert second != first
+
+        profile = json.loads((target / "corpus_profile.json").read_text(encoding="utf-8"))
+        profile["release_notes"] = "exclude"
+        (target / "corpus_profile.json").write_text(
+            json.dumps(profile, ensure_ascii=False), encoding="utf-8"
+        )
+
+        assert ConfigBundle(str(target)).rules_fingerprint != second
 
     def test_missing_registered_file_is_fatal(self, tmp_path):
         (tmp_path / "ingest_rules.json").write_text("{}", encoding="utf-8")

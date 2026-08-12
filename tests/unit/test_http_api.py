@@ -53,7 +53,7 @@ class TestSearchEndpoint:
     def test_successful_response_matches_the_published_schema(self, client):
         response = client.post("/v1/search", json={"query": "Navigation 传参"})
         assert response.status_code == 200
-        jsonschema.validate(response.json(), _schema("search_response-2.0.0.schema.json"))
+        jsonschema.validate(response.json(), _schema("search_response-2.1.0.schema.json"))
 
     def test_response_carries_the_capabilities_binding(self, client):
         body = client.post("/v1/search", json={"query": "Navigation 传参"}).json()
@@ -144,7 +144,7 @@ class TestDegradation:
         )
         assert response.status_code == 200
         body = response.json()
-        jsonschema.validate(body, _schema("search_response-2.0.0.schema.json"))
+        jsonschema.validate(body, _schema("search_response-2.1.0.schema.json"))
         assert body["degradation_notices"][0]["code"] == "search_capability_degraded"
 
     def test_absent_notices_are_empty_arrays_not_omitted(self, client):

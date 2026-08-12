@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 
 import pytest
 
@@ -181,6 +182,32 @@ class TestPipelineToStore:
         pipeline.run(db_path=db_path)
         with SqliteKnowledgeStore(db_path, create=False) as store:
             assert store.knowledge_digest() == before
+
+    def test_reingest_without_fetch_time_preserves_repaired_provenance(
+        self, pipeline, workspace, tmp_path
+    ):
+        db_path = str(tmp_path / "knowledge.db")
+        pipeline.run(db_path=db_path)
+        repaired = "2026-08-01T12:00:00+08:00"
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("UPDATE documents SET fetched_at=?", (repaired,))
+            connection.commit()
+        finally:
+            connection.close()
+
+        guide = os.path.join(workspace[1], "demo", "guide.md")
+        with open(guide, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n## 新内容\n\n触发同一路径的新 revision。\n")
+        pipeline.run(db_path=db_path)
+
+        connection = sqlite3.connect(db_path)
+        try:
+            assert connection.execute(
+                "SELECT fetched_at FROM documents"
+            ).fetchall() == [(repaired,)]
+        finally:
+            connection.close()
 
 
 class TestDuplicateContentFiles:

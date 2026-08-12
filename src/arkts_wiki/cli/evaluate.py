@@ -12,12 +12,37 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from ..config import ConfigBundle
+from ..index.builder import release_dir
 from ..logging_setup import configure
 from ..service import evaluation
-from .common import open_search_service
+from .common import _active_release, _gap_notices, open_search_service
+
+
+@dataclass(frozen=True, slots=True)
+class _RuntimeBinding:
+    release_id: str
+    control_db_path: str
+    runtime_db_path: str
+
+
+def _resolve_runtime_binding(
+    *, control_db_path: str, work_root: str, release_id: str | None
+) -> _RuntimeBinding:
+    """Resolve the exact RuntimeBundle database used by production search."""
+    control = os.path.abspath(control_db_path)
+    resolved_release = release_id or _active_release(control)
+    managed = os.path.abspath(
+        os.path.join(release_dir(work_root, resolved_release), "knowledge.db")
+    )
+    return _RuntimeBinding(
+        release_id=resolved_release,
+        control_db_path=control,
+        runtime_db_path=managed if os.path.isfile(managed) else control,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,20 +73,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"评测集目录为空: {args.eval_dir}", file=sys.stderr)
         return 2
 
+    binding = _resolve_runtime_binding(
+        control_db_path=args.db,
+        work_root=args.work,
+        release_id=args.release_id,
+    )
+    gap_notices = _gap_notices(binding.control_db_path)
     service, backend = open_search_service(
-        db_path=args.db,
+        db_path=binding.runtime_db_path,
         work_root=args.work,
         configs=configs,
-        release_id=args.release_id,
+        release_id=binding.release_id,
+        gap_notices=gap_notices,
     )
     baseline_service = None
     baseline_backend = None
     if args.compare_rerank:
         baseline_service, baseline_backend = open_search_service(
-            db_path=args.db,
+            db_path=binding.runtime_db_path,
             work_root=args.work,
             configs=configs,
-            release_id=args.release_id,
+            release_id=binding.release_id,
+            gap_notices=gap_notices,
             rerank=False,
         )
     try:
@@ -69,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
             service,
             cases,
             k=args.k,
-            evidence_lookup=evaluation.sqlite_evidence_lookup(args.db),
+            evidence_lookup=evaluation.sqlite_evidence_lookup(binding.runtime_db_path),
             baseline_service=baseline_service,
         )
     finally:
@@ -77,18 +110,21 @@ def main(argv: list[str] | None = None) -> int:
         if baseline_backend is not None:
             baseline_backend.close()
 
-    run_id = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
+    run_id = datetime.now(UTC).astimezone().strftime("%Y%m%d_%H%M%S")
     report["run_id"] = run_id
-    report["generated_at"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    report["generated_at"] = (
+        datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+    )
     report["bound_release"] = {
         "index_release_id": backend.release_info().get("index_release_id"),
-        "db_path": os.path.abspath(args.db),
+        # ``db_path`` is retained as a compatibility alias for older report readers.
+        "db_path": binding.runtime_db_path,
+        "control_db_path": binding.control_db_path,
+        "runtime_db_path": binding.runtime_db_path,
         "rules_fingerprint": configs.rules_fingerprint,
         "rule_versions": configs.manifest_versions(),
     }
-    report["eval_set_versions"] = {
-        case.set_id: case.set_version for case in cases
-    }
+    report["eval_set_versions"] = {case.set_id: case.set_version for case in cases}
     # 检索档案（分析器/融合/重排）必须进报告：不同档案下的分数不可直接相比。
     report["retrieval_profiles"] = service.retrieval_profiles
     # 授权闸门状态必须进报告：关闭着闸门跑出的分数，
@@ -98,10 +134,15 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = os.path.join(args.out, run_id)
     os.makedirs(out_dir, exist_ok=True)
     results = report.pop("results")
-    with open(os.path.join(out_dir, "results.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
-        for item in results:
-            handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-    with open(os.path.join(out_dir, "eval_report.json"), "w", encoding="utf-8", newline="\n") as handle:
+    with open(
+        os.path.join(out_dir, "results.jsonl"), "w", encoding="utf-8", newline="\n"
+    ) as handle:
+        handle.writelines(
+            json.dumps(item, ensure_ascii=False) + "\n" for item in results
+        )
+    with open(
+        os.path.join(out_dir, "eval_report.json"), "w", encoding="utf-8", newline="\n"
+    ) as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
 

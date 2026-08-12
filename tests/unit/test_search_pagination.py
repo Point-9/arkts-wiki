@@ -12,7 +12,8 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -26,7 +27,6 @@ from arkts_wiki.index.backends.base import (
     CandidateRequest,
 )
 from arkts_wiki.service import SearchRequest, SearchService
-
 from tests.fakes.backends import (
     KeywordBackend,
     NativeHybridBackend,
@@ -77,6 +77,74 @@ class TestKPlusOneProbing:
         assert response.returned == 3
         assert response.has_more is False
         assert response.eligible_observed == 3
+
+    def test_same_document_chunks_do_not_false_positive_k_plus_one(self):
+        items = [
+            replace(
+                chunk(f"same-{index}", match_text=f"{MATCH} 说明"),
+                document_id="doc-shared",
+                revision_id="rev-shared",
+            )
+            for index in range(6)
+        ]
+        items.extend(
+            chunk(f"distinct-{index}", match_text=f"{MATCH} 说明")
+            for index in range(5)
+        )
+        pages = [items[start : start + 2] for start in range(0, len(items), 2)]
+
+        response = _service(KeywordBackend(pages)).document_search(MATCH, limit=5)
+
+        assert response.returned == 5
+        assert response.eligible_observed == 6
+        assert response.has_more is True
+        assert response.results[0].document_match_count == 6
+
+    def test_document_folding_can_probe_beyond_the_old_eight_page_guard(self):
+        """文档级 K+1 证明不能沿用仅适合切片级结果的 8 页预算。"""
+        same_document = [
+            replace(
+                chunk(f"same-{index}", match_text=f"{MATCH} 说明"),
+                document_id="doc-shared",
+                revision_id="rev-shared",
+            )
+            for index in range(18)
+        ]
+        distinct = [
+            chunk(f"distinct-{index}", match_text=f"{MATCH} 说明")
+            for index in range(5)
+        ]
+        items = [*same_document, *distinct]
+        pages = [items[start : start + 2] for start in range(0, len(items), 2)]
+
+        response = _service(KeywordBackend(pages)).document_search(MATCH, limit=5)
+
+        assert response.returned == 5
+        assert response.eligible_observed == 6
+        assert response.has_more is True
+        assert response.service_truncated is False
+        assert response.results[0].document_match_count == 18
+
+    def test_ai_chunk_results_stop_after_k_plus_one_without_document_probing(self):
+        items = [
+            replace(
+                chunk(f"same-{index}", match_text=f"{MATCH} 说明"),
+                document_id="doc-shared",
+                revision_id="rev-shared",
+            )
+            for index in range(20)
+        ]
+        backend = KeywordBackend(
+            [items[start : start + 2] for start in range(0, len(items), 2)]
+        )
+
+        response = _service(backend).ai_search(MATCH, limit=5)
+
+        assert response.returned == 5
+        assert response.eligible_observed == 6
+        assert response.has_more is True
+        assert len(backend.requests) == 3
+        assert all(hit.document_match_count == 6 for hit in response.results)
 
     def test_cursor_is_forwarded_unchanged(self):
         backend = KeywordBackend(_pages(6, per_page=2))
@@ -220,7 +288,7 @@ class TestBackendSubstitutability:
         assert request.channels == channels
         assert request.execution_mode == "per_channel"
         # 装配结果的契约形状完全一致
-        assert response.contract_version == "search-contract-2.0.0"
+        assert response.contract_version == "search-contract-2.1.0"
         assert response.returned == 2
         assert response.has_more is False
         assert all(hit.rerank_score is None for hit in response.results)

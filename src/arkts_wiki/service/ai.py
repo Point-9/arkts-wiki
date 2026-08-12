@@ -154,6 +154,12 @@ class AIService:
         self._allow_external_send = allow_external_send
         self._redactor = redactor
 
+    def close(self) -> None:
+        """释放该 runtime 专属的控制库连接；客户端本身无需显式关闭。"""
+        closer = getattr(self._store, "close", None)
+        if closer is not None:
+            closer()
+
     # ------------------------------------------------------------------
     # 主路径
     # ------------------------------------------------------------------

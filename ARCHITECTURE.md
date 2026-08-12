@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | ARKTS-WIKI-ARCH |
-| 版本 | 1.2 |
-| 状态 | 已确立；P4 服务层已交付，通用检索契约冻结为 2.0 |
-| 日期 | 2026-08-07 |
-| 上位文档 | `ARKTS_WIKI_SRS.md` v1.5（需求与验收标准） |
+| 版本 | 1.4 |
+| 状态 | 已确立；P4 服务层已交付，通用检索契约为 2.1，文档结果按 `document_id` 折叠 |
+| 日期 | 2026-08-12 |
+| 上位文档 | `ARKTS_WIKI_SRS.md` v2.0（需求与验收标准） |
 | 适用范围 | 本文规定系统分层、契约、横切规范与实施阶段。**实施必须遵循本文；如需偏离，先修订本文再改代码。** |
 
 ## 1. 架构目标与约束
@@ -206,16 +206,16 @@ Release { release_id, parent_release_id, knowledge_digest, manifest_path, activa
 
 ### 3.5 L5 → L6：`SearchResponse`
 
-字段规范语义以 SRS **附录 F** 为准，M1 目标版本为 `search-contract-2.0.0`。文档搜索、组件/规范视图和 AI 内部工具是同一 SearchService 的不同调用方或查询模式，共用同一 `SearchResponse` 契约（SEA-014）。
+字段规范语义以 SRS **附录 F** 为准，M1 当前目标版本为 `search-contract-2.1.0`。文档搜索、组件/规范视图和 AI 内部工具是同一 SearchService 的不同调用方或查询模式，共用同一 `SearchResponse` 契约（SEA-014）。
 
-Python 可执行表示集中在 `service/contracts.py`，唯一装配处是 `SearchService._execute`；对外发布的版本化 JSON Schema 位于 `schemas/search_response-2.0.0.schema.json`、`schemas/search_capabilities-1.0.0.schema.json` 与 `schemas/search_error-1.0.0.schema.json`，由 `tests/unit/test_search_contract_schema.py` 逐字段校验数据类、Schema 与 SRS 附录 F 三者一致。
-公开调用方法全部委派给同一执行路径，差异只能体现在查询模式、过滤条件与召回通道选择；不得存在独立场景检索执行路径、索引或响应字段集。`missing_evidence_types` 不属于通用检索响应。调用方身份不属于响应字段，只作为诊断写入 `search_queries.entry_type`。SEA-009 的探索性区域由 `exploratory[]` 承载：元素结构与 `results[]` 相同，但不计入 `returned`/`eligible_observed`/`has_more`，也不得用于证明存在第 K+1 条。普通 Top-K 只由 `requested_limit/returned/has_more` 表达；硬上限、可返回部分结果的超时、部分通道失败或响应保护导致单轮结果不完整时设置 `service_truncated/service_truncation_reason`。AIService 可据此自主继续检索、改写查询或在报告中说明局限，架构不规定固定映射或停止算法。
+Python 可执行表示集中在 `service/contracts.py`，唯一装配处是 `SearchService._execute`；对外发布的版本化 JSON Schema 位于 `schemas/search_response-2.1.0.schema.json`、`schemas/search_capabilities-1.0.0.schema.json` 与 `schemas/search_error-1.0.0.schema.json`，由 `tests/unit/test_search_contract_schema.py` 逐字段校验数据类、Schema 与 SRS 附录 F 三者一致。
+公开调用方法全部委派给同一执行路径，差异只能体现在查询模式、过滤条件、召回通道与最终结果粒度；不得存在独立场景检索执行路径、索引或响应字段集。公开 `/v1/search` 与 `document_search` 固定为文档粒度，AIService 的 `ai_search` 使用证据切片粒度以保留跨章节上下文；该开关是内部方法参数，不能由 HTTP 或可伪造的 `caller` 值控制。两种模式的确定性 `query_id` 纳入粒度，避免不同结果集共用回放标识。`missing_evidence_types` 不属于通用检索响应。调用方身份不属于响应字段，只作为诊断写入 `search_queries.entry_type`。SEA-009 的探索性区域由 `exploratory[]` 承载：元素结构与 `results[]` 相同，但不计入 `returned`/`eligible_observed`/`has_more`，也不得用于证明存在第 K+1 条。普通 Top-K 只由 `requested_limit/returned/has_more` 表达；硬上限、可返回部分结果的超时、部分通道失败或响应保护导致单轮结果不完整时设置 `service_truncated/service_truncation_reason`。AIService 可据此自主继续检索、改写查询或在报告中说明局限，架构不规定固定映射或停止算法。
 
 `SearchResponse` 同时引用与当前 `index_release_id` 绑定的 `search-capabilities-1.0.0`。能力声明至少包含可用通道，以及过滤字段的操作符、未知值策略、适用性规则版本、覆盖分子/分母、实测覆盖率、冻结门槛和启用状态；平台、API Level、ArkTS 版本、语言、文档类型、来源等级、生命周期是 M1 必备过滤能力，SDK/发布时间按 SRS SEA-004 的 95% 门槛启用。Web UI、AIService 与服务端校验读取同一份声明，不支持能力必须显式拒绝或返回可审计降级标记。
 
 能力声明由 L4 `IndexBuilder` 在构建期计算并冻结进 `work/releases/<index_release_id>/capabilities.json`，`SearchService` 只读取与校验。服务启动时实时计算会让同一个 release 在两台机器上对外承诺不同的能力。冻结声明与当前挂载后端的能力取交集后才对外公开——声明可能领先于后端，承诺一个必然失败的通道比不承诺更糟。
 
-P4 已完成由 `search-contract-1.0.0` 到 `search-contract-2.0.0` 的升级：`scenario_search`、`ENTRY_SCENARIO` 与固定 `missing_evidence_types` 已移除，导出、契约测试与评测回放同步更新；不存在独立场景 HTTP 路由，P6 AI 只能调用保留的通用检索路径。
+P4 已完成由 `search-contract-1.0.0` 到 `search-contract-2.0.0` 的历史升级：`scenario_search`、`ENTRY_SCENARIO` 与固定 `missing_evidence_types` 已移除，导出、契约测试与评测回放同步更新；不存在独立场景 HTTP 路由，P6 AI 只能调用保留的通用检索路径。当前 `search-contract-2.1.0` 在此基础上新增 `document_match_count`，并把文档类用户可见结果、Top-K 与 K+1 探测收口为 `document_id` 级；符号结果仍按 `symbol_id` 独立展示。AI 内部证据模式仍返回同契约的切片级命中，以免文档折叠丢失同一文章内其它相关章节。
 
 这不是风格偏好：若允许每个入口各自装配契约，AC-SEA-11 要求的
 「同一命中的 `document_id`/`revision_id`/`chunk_id` 一致」就只能靠测试去发现偏差；
@@ -419,7 +419,7 @@ src/arkts_wiki/                         当前
   cli/                                  ingest.py, evaluate.py, release.py, serve.py,
                                         ask.py, govern.py, common.py
 schemas/                                内部记录 Schema：change_set/chunk/document/relation/symbol；
-                                        对外契约 Schema：search_response-2.0.0、
+                                        对外契约 Schema：search_response-2.1.0、
                                         search_capabilities-1.0.0、search_error-1.0.0、
                                         ai_response-1.0.0、ai_error-1.0.0；
                                         openapi.json（由 cli/serve.py --export-openapi 生成）
@@ -511,7 +511,7 @@ SearchBackend.search(CandidateRequest) -> CandidatePage
 
 候选事实是上述冻结的强类型投影，不允许再用无类型 `fields` 让不同后端自行解释；条件必填/空值规则与 SRS 附录 F 一致。`recall_channels[]` 必须列出该候选实际参与的全部通道；原生混合结果必须同时给出版本化 `native_fusion_profile`，不得把融合分数伪装成某一单通道原始分数。
 
-`CandidatePage.observed_candidates` 必须等于本页实际候选数；它与后端总数只属于受限内部诊断，SearchService 必须先执行当前用户权限与许可闸门，再计算附录 F 对外的 `observed_candidates/eligible_observed/total_candidates`，不得泄露权限前计数。`total_candidates_relation` 的 `eq/gte/unknown` 与附录 F 同义，`unknown` 时总数必须为 `null`。`backend_has_more=true` 时 `next_cursor` 必填，SearchService 必须用同一请求与该不透明游标续取；`backend_has_more=false` 仅在后端证明候选耗尽时合法且 `next_cursor=null`；结果受限且无法证明时两者都必须为 `null`，不得伪报无更多候选。游标必须绑定 `index_release_id`、查询指纹、过滤器和通道集合，不得跨发布或请求复用。SearchService 按需继续取页，直到找到第 K+1 条通过阈值且属于不同 `dedup_cluster_id` 的可展示主结果，或证明候选耗尽；空簇按类型主键视为独立簇，同簇镜像/历史版本仅供展开。硬上限、可返回部分结果的超时或部分通道失败才映射为 `service_truncated`。
+`CandidatePage.observed_candidates` 必须等于本页实际候选数；它与后端总数只属于受限内部诊断，SearchService 必须先执行当前用户权限与许可闸门，再计算附录 F 对外的 `observed_candidates/eligible_observed/total_candidates`，不得泄露权限前计数。`total_candidates_relation` 的 `eq/gte/unknown` 与附录 F 同义，`unknown` 时总数必须为 `null`。`backend_has_more=true` 时 `next_cursor` 必填，SearchService 必须用同一请求与该不透明游标续取；`backend_has_more=false` 仅在后端证明候选耗尽时合法且 `next_cursor=null`；结果受限且无法证明时两者都必须为 `null`，不得伪报无更多候选。游标必须绑定 `index_release_id`、查询指纹、过滤器和通道集合，不得跨发布或请求复用。SearchService 按需继续取页，直到找到第 K+1 个经阈值、文档折叠与 `dedup_cluster_id` 折叠后的可展示主结果，或证明候选耗尽；同一文档的其它切片不构成新的 Top-K 结果，空簇按类型主键视为独立簇，同簇镜像/历史版本仅供展开。硬上限、可返回部分结果的超时或部分通道失败才映射为 `service_truncated`。
 
 `SearchService` 从绑定 `index_release_id` 的冻结能力矩阵读取覆盖统计与启用状态，再与后端能力、服务层阈值/重排能力合成为附录 F 的 `SearchCapabilities`；它唯一负责按冻结口径归一、跨通道/轮次合并、重排和 `SearchResponse` 装配。P4 契约测试必须用关键词、符号、仅向量和原生混合四种伪后端验证：替换实现只改变装配/配置，不修改 SearchService 控制流；不支持通道或过滤操作符时返回附录 F `search-error-contract-1.0.0` 的 `unsupported_search_capability`，或成功响应中的明确 `degradation_notices[]`，不得静默忽略。普通 `limit` 只影响 `has_more`，不得伪装成 `service_truncated`。
 
@@ -526,7 +526,21 @@ SearchBackend.search(CandidateRequest) -> CandidatePage
 * 同一次构建还产出 **SEA-015 的分析后倒排**（`chunk_terms_fts` / `symbol_terms_fts`）与可选的**语义向量**（`vectors.npy` + `vector_ids.json`）；
 * 后端未挂载 sidecar 时，`capabilities()` 必须如实缩减。声明一个实际不生效的过滤器比明确不支持危险得多；同理，没有向量文件就不声明 `vector` 通道。
 
-`IndexBuilder` 同时执行 §9.2 的条件必填矩阵。当前语料的 `documents.upstream_url` 全为 NULL（`upstream_url_status = missing`），因此发布闸门会拦下全部 190,890 条可展示知识，`validation_passed=false` 且不得激活（MAN-006）。诊断与评测可按显式 `release_id` 回放未激活的发布，两者是不同的事。
+`IndexBuilder` 同时执行 §9.2 的条件必填矩阵。来源类型的发布必填条件为：
+
+| `source_kind` | 必填来源事实 | 必须为空/不适用的事实 |
+|---|---|---|
+| `git` | 已解析的上游 URL、固定 commit、commit 时间、`fetched_at` | 人工 revision/编辑时间 |
+| `file_external` | 经附件 SHA-256 验证的官方单文件下载 URL、`fetched_at` | Git commit 与人工 revision/编辑时间 |
+| `manual_external` | 已解析的原始 URL、人工 revision、编辑时间 | Git commit；未实际抓取时 `fetched_at` 不适用 |
+| `manual_internal` | 人工 revision、编辑时间 | 上游 URL、Git commit、`fetched_at` |
+| `ai_draft` | 生成时间与模型/提示/证据 revision（正式发布另需审批） | Git/人工字段均不适用 |
+
+摄取清单中历史的 `source_kind=file` 只表示文件读取介质；它在来源契约和派生索引中建模为 `file_external`，不得伪装成 `manual_external`。符号不一定有可联接的 `documents` 行，因此符号索引必须通过 `symbols.snapshot_id` 连接 `source_snapshots`，再与符号/文档字段 `COALESCE`。
+
+`arkts-wiki-repair-provenance` 只允许从已登记来源、冻结 `snapshot.json`/`files.jsonl`、本地 Git mirror 或冻结外部文件中可交叉验证的事实生成修复计划。`file_external` 必须同时满足“批准配置的逐附件 SHA-256 = `files.jsonl.blob_oid` = `data/` 冻结原文件 SHA-256”，再从固定 release tag 和 URL 编码后的文件路径生成单附件下载 URL；release 列表页不得代替文件链接。命令默认使用 SQLite `mode=ro` dry-run；只有显式 `--apply` 才先创建在线备份，然后在单一事务中 CAS 复核计划、回填 `source_snapshots/documents/symbols` 并写一条审计事件。未知来源或已有值与证据冲突时必须拒绝；正文、稳定 ID、发布指针和索引资产不在其写入范围。
+
+本修复代码可用不等于实际数据库已修复：本版架构文档未记录对 `work/knowledge.db` 执行 `--apply` 的审计证据。在操作员审阅 dry-run、执行修复并重建派生索引之前，历史库仍可因 MAN-006 来源字段缺失而 `validation_passed=false`。此处“重建”仅指从已有知识事实重生成派生检索资产，不重新摄取或改写文档。
 
 关键词、符号和语义是统一通用检索内部召回通道。P5 可以替换或组合后端，但不得为开发问题另建场景专用索引；AIService 在 P5 真正混合召回完成前可分别发起关键词与符号查询并自主综合结果，后端支持向量通道后仍调用同一 SearchService 契约。
 
@@ -563,10 +577,11 @@ MATCH 改为 OR 组合，由 BM25 与 SEA-009 阈值定夺。sidecar 缺失时�
 `chunks.analyzer_profile_version` 仍保持为空是**准确的**：P2 摄取期确实没有做词法分析，
 分析属于派生索引，其档案记在发布清单里。
 
-### 8.2 融合、排序与重排（`retrieval-0.4.0-m1`）
+### 8.2 融合、排序与重排（`retrieval-0.5.0-m1`）
 
-执行顺序：多通道召回 → 权限/许可闸门 → 主键合并 → SEA-009 阈值 → SEA-008 去重折叠
-→ **权威分档（硬约束）** → 档内按 `rerank_score` 排序。
+执行顺序：多通道召回 → 权限/许可闸门 → 主键合并 → SEA-009 阈值与区域划分 → **权威分档（硬约束）** → 档内按 `rerank_score` 排序 → 结果粒度处理。公开文档模式在各区域内按 `document_id` 折叠，再执行 SEA-008 跨文档去重簇折叠；AI 证据模式保留不同 `chunk_id`，只执行去重簇处理。
+
+`retrieval-0.5.0-m1` 相对 `retrieval-0.4.0-m1` 改变的是用户可见结果单位，而不是召回或向量资产：文档类命中按 `document_id` 折叠，保留最终排名最高的切片作为标题、章节、摘要与定位代表；符号仍按 `symbol_id` 展示。`results[]` 与 `exploratory[]` 分别计数，因此 `document_match_count` 只统计本次已观测且进入同一区域的该文档切片，不代表文档全部切片，也不跨区域或推断尚未读取的候选。公开模式的 `returned`、`eligible_observed` 与 `has_more` 基于文档折叠集合；AI 证据模式按去重后的切片集合计算。
 
 **跨通道融合用 RRF**：关键词 BM25、符号匹配档位与向量余弦分处三个不可比量纲，
 加权求和需要先标定归一化系数，而当前只有机器构造的临时标注
@@ -753,7 +768,7 @@ I2 与检索基线锁定当前产物，改动须提升相应版本号并重新�
 | **P1 摄取重构** | 解析器收编为 ParserRegistry；Node 转常驻协议；ParseCache | **I2 成立**（内容指纹逐位不变）；解析耗时不劣于当前 | 已完成 |
 | **P2 知识层与存储** | KnowledgeStore 接口 + SQLite 实现 + 32 张普通表/2 张 FTS5 虚表 + lifecycle/tombstone | **I2 成立**；删库后可从中间产物重建 | 已完成 |
 | **P3 增量链路** | SyncOrchestrator、ChangeSet、本地 commit 差异、增量组装、锁、幂等与 tombstone | **I3 成立**；本地增量核心与回归资产保留；远程 clone/fetch/pull、调度、Webhook、镜像修复和远程状态管理不进入 M1 判据 | 本地核心已完成并冻结；远程入口延期至 V1 |
-| **P4 服务层** | 单一 SearchService（`search-contract-2.0.0`）+ `search-capabilities-1.0.0` + `search-error-contract-1.0.0` + `search-backend-2.0.0` + AdminService + FastAPI 薄封装；移除独立场景检索门面及固定证据缺口字段 | 响应、能力声明、HTTP 422 不支持能力错误和 Backend v2 契约测试通过；当前 `SqliteSearchBackend` 完成 v2 适配、支持 SEA-004 七个核心过滤器并通过全部既有评测回放；再以关键词/符号/仅向量/原生混合伪后端证明替换实现不修改 SearchService 控制流；文档搜索、组件/规范视图和 AI 调用共用同一执行路径 | 已完成 |
+| **P4 服务层** | 单一 SearchService（当前 `search-contract-2.1.0`，历史基线 `search-contract-2.0.0`）+ `search-capabilities-1.0.0` + `search-error-contract-1.0.0` + `search-backend-2.0.0` + AdminService + FastAPI 薄封装；移除独立场景检索门面及固定证据缺口字段 | 响应、能力声明、HTTP 422 不支持能力错误和 Backend v2 契约测试通过；当前 `SqliteSearchBackend` 完成 v2 适配、支持 SEA-004 七个核心过滤器并通过全部既有评测回放；再以关键词/符号/仅向量/原生混合伪后端证明替换实现不修改 SearchService 控制流；文档搜索、组件/规范视图和 AI 调用共用同一执行路径，文档类结果按 `document_id` 折叠 | 已完成 |
 | **P5 索引后端** | OpenSearch 后端 + 中文分析器 + 术语词典 + 通用语义/混合召回 + 版本化重排器与重排 profile | 双后端同评测集分数可比；SEA-015 分析器落地；发布清单冻结重排模型/profile/归一化口径，M1 能力声明包含三通道且 `rerank_enabled=true`、主结果 `rerank_score` 非空，AC-SEA-05 通过；不建立场景专用索引 | 已完成 |
 | **P6 AI 助手与应用层** | L5 AIService（自主理解、按需澄清与通用检索、内容汇总、结构自适应建议报告、最小响应外壳与 ErrorResponse）+ L6 Web UI（附录 C） | SRS §8.6、§8.7 与附录 G 对应验收用例通过 | 进行中（L5 已落地，L6 未开始） |
 
@@ -763,7 +778,7 @@ P4 完成时的**未了结事项**（不属于 P4 判据，但会阻塞 M1 发�
 
 | 事项 | 现状 | 归属 |
 |---|---|---|
-| MAN-006 来源链接 | `documents.upstream_url` 全为 NULL、`source_commit_committed_at` 与 `fetched_at` 全为 NULL，发布闸门拦下全部 190,890 条可展示知识 | 语料侧补录，不改 P4 代码 |
+| MAN-006 来源链接 | 历史库可缺少 `upstream_url/source_commit_committed_at/fetched_at`；基于冻结证据的幂等修复工具已提供，但本文档不声称真实库已执行 | 操作员先审阅 dry-run，再显式 `--apply`；随后重建派生索引 |
 | SEA-013 粘贴原文档 URL 定位 | 未实现；依赖上游链接与 UI，不在 P4 判据内 | P6 与 Web UI 一并实现 |
 | `exploratory[]` / `degradation_notices[]` 展示 | 契约与测试已就位，无消费方 | P6 Web UI |
 | `rerank_enabled` | P5 已置 true，主结果 `rerank_score` 非空 | 已解决 |
@@ -821,13 +836,12 @@ P6 当前状态（**进行中**，L5 已落地并全量测试通过，L6 未开�
 5. **`tombstoned` 不在管理员可设状态内**。它由上游删除推导而来（§4.7），是事实不是决策；
    允许人工设置等于允许用审核动作伪造一条“上游已删除”的记录。
 
-**SEA-013 的前提已补上**：`repositories.remote` 与 `source_snapshots.remote` 原本全为 NULL，
-链接定位对任何输入都只能返回 `remote_not_registered`。已批准的 HTTPS 远程地址实际记录在
-`sync/mirrors/_manifest/build_*.json`（建镜像时逐仓校验过 refs 摘要），由
-`cli/govern.py register-remotes` 经 `AdminService.register_remote` 写入并留审计。
-地址取自既有证据，不是现编的。补录后实测：普通 URL、固定 commit URL、带查询参数与锚点的
-同一 URL 均定位到同一篇；`developer.huawei.com`（GAP-001）如实返回未收录。
-`repositories` 不参与知识摘要，因此补录不影响 I2/I3。
+**SEA-013 的前提必须由证据补上**：链接定位需要冻结的上游地址，
+不允许为了让页面可点而现编 URL。`repositories.remote` 的治理登记仍由
+`AdminService.register_remote` 负责；`source_snapshots/documents/symbols` 的历史 provenance 由
+`arkts-wiki-repair-provenance` 从冻结快照与 mirror origin 校验后回填。只有修复已审计执行、
+派生索引已重建，普通 URL/固定 commit URL 的定位回归通过后，才能宣告该前提成立。
+`repositories` 不参与知识摘要；provenance 修复又用不可变摘要证明正文与稳定 ID 不变，因此不影响 I2/I3。
 
 ### 3.8 人工文档上传链路（MAN-001、MAN-004~009、MAN-011）
 

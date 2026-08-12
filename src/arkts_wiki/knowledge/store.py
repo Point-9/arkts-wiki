@@ -22,8 +22,10 @@ import re
 import sqlite3
 import threading
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any, Iterator, Sequence
 
 from ..errors import ContractViolation
 from ..identity import document_id
@@ -39,7 +41,7 @@ __all__ = [
     "StoreReport",
 ]
 
-KNOWLEDGE_SCHEMA_VERSION = "knowledge-1.0.0"
+KNOWLEDGE_SCHEMA_VERSION = "knowledge-1.1.0"
 DIGEST_VERSION = "knowledge-digest-1.0.0"
 
 # 检索索引删除的分批大小。取值远大于主键查询的批量：那里是索引查找，
@@ -178,6 +180,11 @@ class KnowledgeStore(ABC):
     @abstractmethod
     def rollback(self) -> None: ...
 
+    @abstractmethod
+    def transaction(self) -> Any:
+        """在整个多语句工作单元期间持有写锁，异常时整体回滚。"""
+        ...
+
     # -- 检索索引 -------------------------------------------------------
 
     @abstractmethod
@@ -272,11 +279,13 @@ class _SerializedConnection:
     需要改成在整个操作上持锁。
     """
 
-    __slots__ = ("_conn", "_lock")
+    __slots__ = ("_conn", "_lock", "_transaction_depth", "_rollback_only")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
         self._lock = threading.RLock()
+        self._transaction_depth = 0
+        self._rollback_only = False
 
     def execute(self, *args: Any, **kwargs: Any) -> _Rows:
         with self._lock:
@@ -294,11 +303,41 @@ class _SerializedConnection:
 
     def commit(self) -> None:
         with self._lock:
-            self._conn.commit()
+            if self._transaction_depth == 0:
+                self._conn.commit()
 
     def rollback(self) -> None:
         with self._lock:
-            self._conn.rollback()
+            if self._transaction_depth:
+                self._rollback_only = True
+            else:
+                self._conn.rollback()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """持锁覆盖整个事务，并允许旧代码中的 ``commit`` 安全嵌套。"""
+        with self._lock:
+            outermost = self._transaction_depth == 0
+            if outermost and not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            if outermost:
+                self._rollback_only = False
+            self._transaction_depth += 1
+            try:
+                yield
+            except Exception:
+                self._rollback_only = True
+                raise
+            finally:
+                self._transaction_depth -= 1
+                if outermost:
+                    try:
+                        if self._rollback_only:
+                            self._conn.rollback()
+                        else:
+                            self._conn.commit()
+                    finally:
+                        self._rollback_only = False
 
     def close(self) -> None:
         with self._lock:
@@ -308,14 +347,23 @@ class _SerializedConnection:
 class SqliteKnowledgeStore(KnowledgeStore):
     """M0 的 SQLite 实现（ADR-003）。"""
 
-    def __init__(self, db_path: str, *, create: bool = True) -> None:
+    def __init__(
+        self, db_path: str, *, create: bool = True, read_only: bool = False
+    ) -> None:
         self._path = os.path.abspath(db_path)
         exists = os.path.exists(self._path)
+        if read_only:
+            create = False
         if not exists and not create:
             raise FileNotFoundError(f"知识库不存在: {self._path}")
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
+        target = (
+            f"file:{Path(self._path).as_posix()}?mode=ro"
+            if read_only
+            else self._path
+        )
         self._conn = _SerializedConnection(
-            sqlite3.connect(self._path, check_same_thread=False)
+            sqlite3.connect(target, check_same_thread=False, uri=read_only)
         )
         self._log = StageLogger("knowledge.store")
         self._columns: dict[str, tuple[str, ...]] = {}
@@ -512,6 +560,10 @@ class SqliteKnowledgeStore(KnowledgeStore):
         在异常处理路径上把真正的失败原因顶掉。
         """
         self._conn.rollback()
+
+    def transaction(self) -> Any:
+        """返回持有连接级可重入写锁的事务上下文。"""
+        return self._conn.transaction()
 
     # -- 检索索引 -------------------------------------------------------
 

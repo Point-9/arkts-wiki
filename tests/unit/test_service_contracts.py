@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from arkts_wiki.analysis import analyze_terms, term_coverage
@@ -29,7 +31,6 @@ from arkts_wiki.service import (
     SearchService,
     UnsupportedSearchCapability,
 )
-
 from tests.fakes.backends import KeywordBackend, SymbolBackend, chunk, symbol
 from tests.fakes.capabilities import fake_capabilities
 
@@ -126,6 +127,26 @@ class TestThreshold:
         assert response.observed_candidates == 2
         assert response.has_more is False
 
+    def test_exploratory_chunks_are_folded_per_document_separately(self):
+        first = replace(
+            chunk("miss-a", match_text="完全无关", score=-9.0),
+            document_id="doc-miss",
+            revision_id="rev-miss",
+        )
+        second = replace(
+            chunk("miss-b", match_text="仍然无关", score=-8.0),
+            document_id="doc-miss",
+            revision_id="rev-miss",
+        )
+        response = service_for(KeywordBackend([[first, second]])).document_search(
+            "Navigation 传参"
+        )
+
+        assert response.results == ()
+        assert [hit.chunk_id for hit in response.exploratory] == ["miss-a"]
+        assert response.exploratory[0].document_match_count == 2
+        assert response.returned == response.eligible_observed == 0
+
     def test_threshold_is_not_widened_by_display_rounding(self):
         """0.5999 会被格式化成 "0.60"；若从展示字符串反解析判定，会错误越过 0.6 阈值。"""
         embed = " ".join(["aaa", "bbb", "ccc", "ddd", "eee"])
@@ -202,7 +223,33 @@ class TestCallerContract:
         first = service_for(self._backend()).document_search("Navigation 传参")
         second = service_for(self._backend()).ai_search("Navigation 传参")
         assert ids(first) == ids(second)
-        assert first.query_id == second.query_id
+        # 两个入口共享命中契约与事实标识，但 AI 为保留多段证据使用切片粒度；
+        # query_id 必须区分会产生不同结果集合的查询模式，才能准确回放。
+        assert first.query_id != second.query_id
+
+    def test_document_search_folds_chunks_but_ai_search_keeps_evidence(self):
+        first = replace(
+            chunk("first", match_text="Web 组件 嵌套 滚动"),
+            document_id="doc-shared",
+            revision_id="rev-shared",
+        )
+        second = replace(
+            chunk("second", match_text="Web 组件 嵌套 滚动"),
+            document_id="doc-shared",
+            revision_id="rev-shared",
+        )
+
+        document = service_for(KeywordBackend([[first, second]])).document_search(
+            "Web 组件 嵌套 滚动"
+        )
+        ai = service_for(KeywordBackend([[first, second]])).ai_search(
+            "Web 组件 嵌套 滚动"
+        )
+
+        assert [hit.chunk_id for hit in document.results] == ["first"]
+        assert [hit.document_match_count for hit in document.results] == [2]
+        assert [hit.chunk_id for hit in ai.results] == ["first", "second"]
+        assert [hit.document_match_count for hit in ai.results] == [2, 2]
 
     def test_ai_caller_has_no_private_field_set(self):
         """SEA-014 明令不得为 AI 单独维护不同字段集。"""
@@ -290,6 +337,52 @@ class TestDeduplication:
         assert response.eligible_observed == 2
         assert response.observed_candidates == 3
 
+    def test_same_document_chunks_are_folded_and_counted(self):
+        """同一文档只展示最高排名切片，命中数只计该文档自己的切片。"""
+        first = replace(
+            chunk("doc-a-first", match_text="Web 组件 嵌套 滚动", cluster="cl-1"),
+            document_id="doc-a",
+            revision_id="rev-a",
+        )
+        second = replace(
+            chunk("doc-a-second", match_text="Web 组件 嵌套 滚动", cluster="cl-1"),
+            document_id="doc-a",
+            revision_id="rev-a",
+        )
+        mirror = replace(
+            chunk("mirror", match_text="Web 组件 嵌套 滚动", cluster="cl-1"),
+            document_id="doc-mirror",
+            revision_id="rev-mirror",
+        )
+        other = chunk("other", match_text="Web 组件 嵌套 滚动")
+        response = service_for(
+            KeywordBackend([[first, second, mirror, other]])
+        ).document_search("Web 组件 嵌套 滚动")
+
+        assert [hit.chunk_id for hit in response.results] == ["doc-a-first", "other"]
+        assert [hit.document_match_count for hit in response.results] == [2, 1]
+        assert response.returned == response.eligible_observed == 2
+        assert response.observed_candidates == 4
+
+    def test_same_document_without_dedup_cluster_is_still_folded(self):
+        first = replace(
+            chunk("first", match_text="Web 组件 嵌套 滚动"),
+            document_id="doc-shared",
+            revision_id="rev-shared",
+        )
+        second = replace(
+            chunk("second", match_text="Web 组件 嵌套 滚动"),
+            document_id="doc-shared",
+            revision_id="rev-shared",
+        )
+        response = service_for(
+            KeywordBackend([[first, second]])
+        ).document_search("Web 组件 嵌套 滚动")
+
+        assert [hit.chunk_id for hit in response.results] == ["first"]
+        assert response.results[0].document_match_count == 2
+        assert response.returned == response.eligible_observed == 1
+
     def test_empty_clusters_are_not_merged_together(self):
         """dedup_cluster_id 为空时按类型主键视为独立簇。
 
@@ -328,6 +421,7 @@ class TestSymbolChannel:
                 document_id="d",
                 revision_id="r",
                 chunk_id="c",
+                document_match_count=1,
                 symbol_id="s",
                 recall_channels=(RECALL_KEYWORD,),
             )
@@ -339,6 +433,7 @@ class TestSymbolChannel:
                 document_id="d",
                 revision_id=None,
                 chunk_id=None,
+                document_match_count=None,
                 symbol_id="s",
                 symbol_name="Column",
                 symbol_kind="component",

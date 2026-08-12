@@ -16,8 +16,9 @@ import json
 import os
 import sys
 
-from ..config import ConfigBundle
 from ..analysis import default_analyzer
+from ..config import ConfigBundle
+from ..errors import ConfigurationError
 from ..index.builder import IndexBuilder, ReleaseRegistry
 from ..knowledge.store import SqliteKnowledgeStore
 from ..logging_setup import configure
@@ -102,6 +103,161 @@ def _list(args) -> int:
     with SqliteKnowledgeStore(args.db, create=False) as store:
         rows = ReleaseRegistry(store).list_releases()
     print(json.dumps(rows, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _managed_bootstrap_embedder(work_root: str, parent_release_id: str):
+    """Load the exact vector profile frozen by the explicit legacy parent."""
+
+    from ..index.builder import release_dir
+    from ..index.embeddings import load_embedder
+    from ..index.facets import has_vector_assets
+
+    directory = release_dir(work_root, parent_release_id)
+    manifest_path = os.path.join(directory, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        raise ConfigurationError(f"父 release manifest 不存在: {manifest_path}")
+    if not has_vector_assets(directory):
+        raise ConfigurationError(
+            f"父 release {parent_release_id} 缺少完整向量资产，不能冻结 bootstrap 向量档案"
+        )
+    with open(manifest_path, encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    profile = manifest.get("embedding_profile")
+    if not isinstance(profile, dict) or not profile.get("embedding_model"):
+        raise ConfigurationError(
+            f"父 release {parent_release_id} 未记录 embedding_profile"
+        )
+    embedder = load_embedder(profile)
+    if embedder is None:
+        raise ConfigurationError(
+            f"父 release {parent_release_id} 的嵌入模型无法装配"
+        )
+    return embedder
+
+
+def _bootstrap_managed(args) -> int:
+    """Build, validate and optionally activate the first managed RuntimeBundle."""
+
+    from ..service.manual import ManualDocumentService
+    from ..service.publication import PublicationService
+
+    configs = ConfigBundle(args.config)
+    embedder = _managed_bootstrap_embedder(args.work, args.parent_release_id)
+    builder = IndexBuilder(
+        configs.search_capabilities.data,
+        {**configs.sources.data, "manual_spaces": configs.manual_spaces.data["spaces"]},
+        rules_fingerprint=configs.rules_fingerprint,
+        retrieval_profile_version=configs.retrieval.version,
+        analyzer=default_analyzer(configs.config_dir),
+        embedder=embedder,
+    )
+    store = SqliteKnowledgeStore(args.db, create=False)
+    try:
+        manual = ManualDocumentService(
+            store,
+            configs.chunking.data,
+            work_root=args.work,
+            spaces_config=configs.manual_spaces.data,
+        )
+        publication = PublicationService(
+            control_db_path=args.db,
+            baseline_db_path=args.db,
+            work_root=args.work,
+            manual_service=manual,
+            builder=builder,
+            require_vectors=True,
+        )
+        result = publication.bootstrap_managed(
+            parent_release_id=args.parent_release_id,
+            requested_by=args.actor,
+            rules_fingerprint=configs.rules_fingerprint,
+            activate=args.activate,
+        )
+    finally:
+        store.close()
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    if not args.activate:
+        print(
+            "managed RuntimeBundle 已验证并提升，但 registry 未激活；"
+            "确认服务已停止后使用同一命令加 --activate",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _project_corpus(args) -> int:
+    """Build and optionally activate a projected or source-refreshed successor."""
+
+    from ..index.builder import release_dir
+    from ..ingest.corpus_refresh import refresh_managed_candidate
+    from ..service.manual import ManualDocumentService
+    from ..service.publication import PublicationService
+
+    configs = ConfigBundle(args.config)
+    candidate_refresh = None
+    if getattr(args, "refresh_sources", False):
+        mirror_root = os.path.abspath(args.mirrors)
+        data_root = os.path.abspath(args.data)
+
+        def candidate_refresh(candidate_db: str, refresh_work: str):
+            return refresh_managed_candidate(
+                configs,
+                db_path=candidate_db,
+                mirror_root=mirror_root,
+                data_root=data_root,
+                work_root=refresh_work,
+            ).to_dict()
+
+    baseline_db = os.path.join(
+        release_dir(args.work, args.parent_release_id), "knowledge.db"
+    )
+    embedder = _managed_bootstrap_embedder(args.work, args.parent_release_id)
+    builder = IndexBuilder(
+        configs.search_capabilities.data,
+        {**configs.sources.data, "manual_spaces": configs.manual_spaces.data["spaces"]},
+        rules_fingerprint=configs.rules_fingerprint,
+        retrieval_profile_version=configs.retrieval.version,
+        analyzer=default_analyzer(configs.config_dir),
+        embedder=embedder,
+    )
+    store = SqliteKnowledgeStore(args.db, create=False)
+    try:
+        manual = ManualDocumentService(
+            store,
+            configs.chunking.data,
+            work_root=args.work,
+            spaces_config=configs.manual_spaces.data,
+        )
+        publication = PublicationService(
+            control_db_path=args.db,
+            baseline_db_path=baseline_db,
+            work_root=args.work,
+            manual_service=manual,
+            builder=builder,
+            require_vectors=True,
+        )
+        result = publication.project_corpus_managed(
+            parent_release_id=args.parent_release_id,
+            requested_by=args.actor,
+            rules_fingerprint=configs.rules_fingerprint,
+            corpus_profile=configs.corpus.data,
+            candidate_refresh=candidate_refresh,
+            activate=args.activate,
+        )
+    finally:
+        store.close()
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    if not args.activate:
+        print(
+            (
+                "全量中文语料 RuntimeBundle 已验证并提升，但 registry 未激活；"
+                if getattr(args, "refresh_sources", False)
+                else "语料投影 RuntimeBundle 已验证并提升，但 registry 未激活；"
+            )
+            + "完成回归并停止服务后，用相同命令加 --activate",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -227,6 +383,85 @@ def main(argv: list[str] | None = None) -> int:
 
     listing = sub.add_parser("list", help="列出全部发布")
     listing.set_defaults(func=_list)
+
+    bootstrap = sub.add_parser(
+        "bootstrap-managed",
+        help="从 legacy 控制库构建首个隔离 managed RuntimeBundle",
+    )
+    bootstrap.add_argument(
+        "--parent-release",
+        dest="parent_release_id",
+        required=True,
+        help=(
+            "显式绑定与当前控制库 knowledge_digest 完全一致的 active legacy release；"
+            "provenance repair 后必须先 build --embed 并激活一个门禁通过的新 legacy release"
+        ),
+    )
+    bootstrap.add_argument(
+        "--actor",
+        required=True,
+        help="写入 registry 审计的已认证管理员主体",
+    )
+    bootstrap.add_argument(
+        "--activate",
+        action="store_true",
+        help="全部门禁通过后离线原子切换 registry；默认只构建、验证和提升",
+    )
+    bootstrap.set_defaults(func=_bootstrap_managed)
+
+    project = sub.add_parser(
+        "project-corpus",
+        help="从活动 managed RuntimeBundle 构建版本化中文主语料 successor",
+    )
+    project.add_argument(
+        "--parent-release",
+        dest="parent_release_id",
+        required=True,
+        help="必须与 registry 中唯一活动的 managed release 完全一致",
+    )
+    project.add_argument(
+        "--actor",
+        required=True,
+        help="写入 registry 审计的已认证管理员主体",
+    )
+    project.add_argument(
+        "--activate",
+        action="store_true",
+        help="全部门禁通过后离线原子切换 registry；默认只构建、验证和提升",
+    )
+    project.set_defaults(func=_project_corpus)
+
+    refresh = sub.add_parser(
+        "refresh-corpus",
+        help="在隔离候选中补摄取固定 commit 的完整中文文档并构建 managed successor",
+    )
+    refresh.add_argument(
+        "--parent-release",
+        dest="parent_release_id",
+        required=True,
+        help="必须与 registry 中唯一活动的 managed release 完全一致",
+    )
+    refresh.add_argument(
+        "--actor",
+        required=True,
+        help="写入 registry 审计的已认证管理员主体",
+    )
+    refresh.add_argument(
+        "--mirrors",
+        default=os.path.join("sync", "mirrors"),
+        help="固定 Git 裸镜像根目录",
+    )
+    refresh.add_argument(
+        "--data",
+        default="data",
+        help="只读文件证据区；当前 profile 不摄取文件来源",
+    )
+    refresh.add_argument(
+        "--activate",
+        action="store_true",
+        help="全部门禁通过后离线原子切换 registry；默认只构建、验证和提升",
+    )
+    refresh.set_defaults(func=_project_corpus, refresh_sources=True)
 
     opensearch = sub.add_parser(
         "opensearch", help="把发布资产推送到 OpenSearch（索引名带发布号，新旧可共存）"

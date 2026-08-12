@@ -114,6 +114,54 @@ class TestCatalog:
         assert health["license_status"]["unregistered"] == 3
         assert health["review_status"]["unreviewed"] == 2
         assert health["upstream_url_status"]["missing"] == 1
+        assert health["corpus_mode"] == "mutable"
+        assert health["frozen_documents"] == 0
+
+    def test_corpus_health_identifies_an_entirely_frozen_snapshot(self, store):
+        store.upsert(
+            "source_snapshots",
+            [{
+                "snapshot_id": "snapshot-frozen",
+                "repo_path": "official/docs",
+                "source_kind": "git",
+            }],
+        )
+        for document_id in ("d1", "d2", "d3"):
+            store.upsert(
+                "documents",
+                [{"document_id": document_id, "snapshot_id": "snapshot-frozen"}],
+            )
+        store.commit()
+
+        health = CatalogService(store).corpus_health()
+
+        assert health["corpus_mode"] == "frozen"
+        assert health["frozen_documents"] == 3
+
+        store.upsert(
+            "source_snapshots",
+            [{
+                "snapshot_id": "snapshot-manual",
+                "repo_path": "manual/internal",
+                "source_kind": "file",
+            }],
+        )
+        store.upsert(
+            "documents",
+            [{
+                "document_id": "d4",
+                "repo_path": "manual/internal",
+                "file_path": "manual.md",
+                "snapshot_id": "snapshot-manual",
+                "snapshot_url": "/doc/d4",
+            }],
+        )
+        store.commit()
+
+        mixed = CatalogService(store).corpus_health()
+
+        assert mixed["corpus_mode"] == "mixed"
+        assert mixed["frozen_documents"] == 3
 
     def test_gaps_are_listed_with_user_facing_note(self, store):
         gaps = CatalogService(store).source_gaps(status="open")
@@ -159,15 +207,71 @@ class TestLifecycleTransitions:
 
 
 class TestReviewQueue:
-    def test_null_review_status_is_reported_as_unreviewed(self, store):
+    def test_frozen_git_and_pdf_documents_are_not_queued(self, store):
+        assert AdminService(store).review_queue() == []
+
+    def test_manual_namespace_is_case_sensitive(self, store):
+        store.upsert(
+            "documents",
+            [
+                {
+                    "document_id": "not-manual-1",
+                    "repo_path": "Manual/not-manual",
+                    "file_path": "notes/a.md",
+                    "title": "Wrong-case namespace",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/not-manual-1",
+                }
+            ],
+        )
+        store.commit()
+        assert AdminService(store).review_queue() == []
+
+    def test_manual_null_review_status_is_reported_as_unreviewed(self, store):
+        store.upsert(
+            "documents",
+            [
+                {
+                    "document_id": "manual-1",
+                    "repo_path": "manual/internal",
+                    "file_path": "notes/a.md",
+                    "title": "人工文档",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/manual-1",
+                }
+            ],
+        )
+        store.commit()
         queue = AdminService(store).review_queue()
         statuses = {item["document_id"]: item["review_status"] for item in queue}
-        assert statuses["d1"] == "unreviewed"
-        assert statuses["d2"] == "approved"
+        assert statuses == {"manual-1": "unreviewed"}
 
     def test_queue_can_be_filtered(self, store):
+        store.upsert(
+            "documents",
+            [
+                {
+                    "document_id": "manual-unreviewed",
+                    "repo_path": "manual/internal",
+                    "file_path": "notes/unreviewed.md",
+                    "title": "待审人工文档",
+                    "lifecycle_state": "published",
+                    "snapshot_url": "/doc/manual-unreviewed",
+                },
+                {
+                    "document_id": "manual-approved",
+                    "repo_path": "manual/external",
+                    "file_path": "notes/approved.md",
+                    "title": "已审人工文档",
+                    "lifecycle_state": "published",
+                    "review_status": "approved",
+                    "snapshot_url": "/doc/manual-approved",
+                },
+            ],
+        )
+        store.commit()
         queue = AdminService(store).review_queue(status="unreviewed")
-        assert {item["document_id"] for item in queue} == {"d1", "d3"}
+        assert {item["document_id"] for item in queue} == {"manual-unreviewed"}
 
     def test_unknown_filter_is_rejected(self, store):
         with pytest.raises(ConfigurationError, match="未知审核状态"):

@@ -241,6 +241,11 @@ class DeltaAssembler:
             "source_commit_committed_at": snapshot.get("source_commit_committed_at"),
             "chunking_profile_version": doc.get("chunking_profile_version"),
         }
+        # A normal incremental source may not carry a frozen fetch timestamp.
+        # Omitting the column preserves a previously repaired/provenance-complete
+        # value during UPDATE; the strict corpus refresh always supplies one.
+        if snapshot.get("created_at"):
+            record["fetched_at"] = snapshot["created_at"]
         for name in _REQUIRED_DOCUMENT_FIELDS:
             if not record.get(name):
                 report.metadata_issues.append({"document_id": record["document_id"], "missing": name})

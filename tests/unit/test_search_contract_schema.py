@@ -19,16 +19,15 @@ import pytest
 from arkts_wiki.index.backends.base import RECALL_KEYWORD, RECALL_SYMBOL
 from arkts_wiki.service import SearchService
 from arkts_wiki.service.capabilities import FilterCapability, SearchCapabilities
-from arkts_wiki.service.contracts import SearchHit, SearchResponse
+from arkts_wiki.service.contracts import SOURCE_KINDS, SearchHit, SearchResponse
 from arkts_wiki.service.search_errors import SearchErrorResponse
-
 from tests.fakes.backends import KeywordBackend, SymbolBackend, chunk, symbol
 from tests.fakes.capabilities import fake_capabilities
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCHEMA_DIR = os.path.join(REPO_ROOT, "schemas")
 
-# 附录 F：search-contract-2.0.0 响应字段（含正式纳入的 exploratory[]）。
+# 附录 F：search-contract-2.1.0 响应字段（含正式纳入的 exploratory[]）。
 APPENDIX_F_RESPONSE_FIELDS = {
     "contract_version",
     "query_id",
@@ -56,6 +55,7 @@ APPENDIX_F_HIT_FIELDS = {
     "document_id",
     "revision_id",
     "chunk_id",
+    "document_match_count",
     "symbol_id",
     "title",
     "section_path",
@@ -167,7 +167,7 @@ class TestJsonSchemaMirrorsDataclass:
     @pytest.mark.parametrize(
         "name, expected",
         [
-            ("search_response-2.0.0.schema.json", APPENDIX_F_RESPONSE_FIELDS),
+            ("search_response-2.1.0.schema.json", APPENDIX_F_RESPONSE_FIELDS),
             ("search_capabilities-1.0.0.schema.json", APPENDIX_F_CAPABILITY_FIELDS),
             ("search_error-1.0.0.schema.json", APPENDIX_F_ERROR_FIELDS),
         ],
@@ -178,13 +178,20 @@ class TestJsonSchemaMirrorsDataclass:
         assert set(schema["properties"]) == expected
 
     def test_hit_definition_matches(self):
-        hit = _schema("search_response-2.0.0.schema.json")["$defs"]["hit"]
+        hit = _schema("search_response-2.1.0.schema.json")["$defs"]["hit"]
         assert set(hit["required"]) == APPENDIX_F_HIT_FIELDS
         assert set(hit["properties"]) == APPENDIX_F_HIT_FIELDS
 
     def test_filter_definition_matches(self):
         item = _schema("search_capabilities-1.0.0.schema.json")["properties"]["filters"]["items"]
         assert set(item["required"]) == APPENDIX_F_FILTER_FIELDS
+
+    def test_source_kind_enum_matches_service_contract(self):
+        """`file_external` 必须与服务契约同步，不得只修 Schema 一侧。"""
+        enum = _schema("search_response-2.1.0.schema.json")["$defs"]["hit"][
+            "properties"
+        ]["source_kind"]["enum"]
+        assert enum == [None, *SOURCE_KINDS]
 
 
 class TestLiveResponseValidates:
@@ -215,7 +222,7 @@ class TestLiveResponseValidates:
     def test_response_validates_against_published_schema(self):
         jsonschema = pytest.importorskip("jsonschema")
         payload = json.loads(json.dumps(self._document_response().to_dict()))
-        jsonschema.validate(payload, _schema("search_response-2.0.0.schema.json"))
+        jsonschema.validate(payload, _schema("search_response-2.1.0.schema.json"))
 
     def test_capabilities_validate_against_published_schema(self):
         jsonschema = pytest.importorskip("jsonschema")
@@ -230,7 +237,7 @@ class TestLiveResponseValidates:
             capabilities=fake_capabilities(channels=(RECALL_SYMBOL,)),
         )
         payload = json.loads(json.dumps(service.reference_search("Column").to_dict()))
-        jsonschema.validate(payload, _schema("search_response-2.0.0.schema.json"))
+        jsonschema.validate(payload, _schema("search_response-2.1.0.schema.json"))
 
     def test_error_body_validates(self):
         jsonschema = pytest.importorskip("jsonschema")

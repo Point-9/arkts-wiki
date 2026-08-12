@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
-  "retrieval_profile_version": "retrieval-0.4.0-m1",
-  "frozen_at": "2026-08-07",
-  "description": "M1 检索配置：分析管线、最低相关阈值、跨通道融合与版本化重排（SEA-001 / SEA-003 / SEA-008 / SEA-009 / SEA-010 / SEA-011 / SEA-015）。变更必须提升版本并重跑评测集。",
+  "retrieval_profile_version": "retrieval-0.5.0-m1",
+  "frozen_at": "2026-08-12",
+  "description": "M1 检索配置：分析管线、最低相关阈值、跨通道融合、版本化重排与文档级结果折叠（SEA-001 / SEA-003 / SEA-008 / SEA-009 / SEA-010 / SEA-011 / SEA-015）。变更必须提升版本并重跑评测集。",
+  "changes_since_0_4_0": {
+    "reason": "搜索结果的用户可见单位由切片改为文档；同一文档的多个合格切片不再重复占用 Top-K，并随 search-contract-2.1.0 返回本次已观测的文档命中数。该变化会改变结果集合、returned 与 has_more，必须提升检索版本并重跑评测。",
+    "document_result_folding": "chunk 结果先按 document_id 折叠，保留重排后最高位切片作为标题、章节、摘要与定位代表；跨文档 dedup_cluster 折叠继续在同一阶段生效，symbol 仍按 symbol_id 独立展示。",
+    "counting_semantics": "document_match_count 只统计 SearchService 本次已观测且进入同一结果区域的该文档切片数，不宣称覆盖后端尚未读取的全部候选。",
+    "k_plus_one_semantics": "K+1 探测改为寻找第 K+1 篇可展示文档，而不是第 K+1 个切片；returned、eligible_observed 与 has_more 均按最终文档级折叠集合计算。"
+  },
   "changes_since_0_2_0": {
     "reason": "P4 收口通用检索契约（search-contract-2.0.0）。两处行为变更足以改变结果集合语义，因此提升次版本号并重新锁定评测基准。",
     "sea_008_cluster_folding": "同一 dedup_cluster_id 在主结果中最多出现一次，被折叠的镜像/历史版本让位给下一条不同簇的结果；dedup_cluster_id 为空时按类型主键视为独立簇。",

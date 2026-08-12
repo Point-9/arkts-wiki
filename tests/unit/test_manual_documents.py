@@ -111,6 +111,30 @@ class TestPipelineOrder:
             upload(service, path="guides/copy.md", metadata={"title": "副本"})
         assert caught.value.stage == "dedup"
 
+    def test_duplicate_pending_manual_revision_is_also_rejected(self, service):
+        upload(service)
+        with pytest.raises(
+            ManualDocumentRejected, match="duplicate_pending_manual_revision"
+        ):
+            upload(service, path="guides/pending-copy.md")
+
+    def test_duplicate_lookup_also_checks_the_active_runtime(
+        self, store, chunking, tmp_path
+    ):
+        active = ManualDocumentService(
+            store,
+            chunking,
+            work_root=str(tmp_path),
+            active_duplicate_lookup=lambda _digest, _document_id: {
+                "document_id": "doc-active",
+                "title": "活动发布中的旧修订",
+                "snapshot_url": "/documents/doc-active?revision=rev-active",
+            },
+        )
+        with pytest.raises(ManualDocumentRejected, match="exact_duplicate") as caught:
+            upload(active)
+        assert caught.value.context["existing_document_id"] == "doc-active"
+
 
 class TestFormatAndSafety:
     def test_empty_content_is_rejected(self, service):
@@ -146,6 +170,31 @@ class TestFormatAndSafety:
         with pytest.raises(ManualDocumentRejected, match="control_characters"):
             upload(service, content=b"# \x00\x01\n\nbody text here")
 
+    @pytest.mark.parametrize(
+        "payload",
+        (
+            "# XSS\n\n<script>alert(document.cookie)</script>",
+            '# XSS\n\n<img src="x" onerror="alert(1)">',
+            "# XSS\n\n[click](javascript:alert(1))",
+        ),
+    )
+    def test_active_markup_is_rejected(self, service, payload):
+        with pytest.raises(ManualDocumentRejected, match="unsafe_markup"):
+            upload(service, content=payload.encode("utf-8"))
+
+    @pytest.mark.parametrize(
+        "payload",
+        (
+            "# Secret\n\n-----BEGIN PRIVATE KEY-----\nnot-for-indexing",
+            "# Secret\n\nghp_abcdefghijklmnopqrstuvwxyzABCDEFGH",
+            "# Secret\n\nsk-abcdefghijklmnopqrstuvwxyz123456",
+        ),
+    )
+    def test_high_confidence_secrets_are_rejected_without_echo(self, service, payload):
+        with pytest.raises(ManualDocumentRejected, match="suspected_secret") as caught:
+            upload(service, content=payload.encode("utf-8"))
+        assert payload not in str(caught.value)
+
     def test_tabs_and_newlines_are_allowed(self, service):
         draft = upload(service, content=b"# Title\n\n\tindented code line\n\nmore text")
         assert draft.state == "draft"
@@ -173,8 +222,6 @@ class TestMetadata:
     def test_each_required_field_is_enforced(self, service, field):
         payload = metadata()
         payload.pop(field)
-        if field in ("author", "edited_at"):
-            pytest.skip(f"{field} 由服务补默认值，不属于上传者必填")
         with pytest.raises(ManualDocumentRejected) as caught:
             upload(service, metadata=payload)
         assert caught.value.stage == "metadata"
@@ -195,13 +242,17 @@ class TestMetadata:
         )
         assert draft.repo_path == f"{MANUAL_NAMESPACE}/external"
 
-    def test_pending_authorization_cannot_publish(self, service):
-        """LIC-002：pending 默认隔离。"""
+    def test_pending_authorization_is_saved_but_cannot_publish(self, service, store):
+        """草稿可待审；LIC-002 仍阻止它进入在线知识。"""
+        upload(service, metadata=metadata(authorization="pending"))
+        manual_id = _id(service, store)
+        service.submit_for_review(manual_id, actor="alice")
         with pytest.raises(ManualDocumentRejected, match="authorization_not_approved"):
-            upload(service, metadata=metadata(authorization="pending"))
+            service.publish(manual_id, actor="bob")
+        assert store.count("documents") == 0
 
     def test_unknown_source_kind_is_rejected(self, service):
-        with pytest.raises(ManualDocumentRejected, match="bad_source_kind"):
+        with pytest.raises(ManualDocumentRejected, match="server_owned_field_mismatch"):
             upload(service, metadata=metadata(source_kind="git"))
 
 
@@ -281,6 +332,7 @@ class TestLifecycle:
     def test_transitions_are_audited(self, service, store, published):
         events = AdminService(store).audit_trail(published)
         assert [event["action"] for event in events] == [
+            "manual_document.uploaded",
             "manual_document.in_review",
             "manual_document.published",
         ]
@@ -292,6 +344,19 @@ class TestLifecycle:
 
 
 class TestRevisions:
+    def test_exact_upload_retry_does_not_duplicate_revision_history_or_audit(
+        self, service, store
+    ):
+        first = upload(service)
+        second = upload(service)
+        assert second.manual_document_id == first.manual_document_id
+        assert second.revision_id == first.revision_id
+        assert len(service.history(first.manual_document_id)) == 1
+        events = AdminService(store).audit_trail(first.manual_document_id)
+        assert [event["action"] for event in events] == [
+            "manual_document.uploaded"
+        ]
+
     def test_new_revision_leaves_no_orphan_chunks(self, service, store):
         """内容变化的切片会换 chunk_id；不清旧切片，旧的会永远留在检索里。
 

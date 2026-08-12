@@ -53,7 +53,7 @@ CREATE TABLE source_snapshots(
   source_id                   TEXT,
   repo_path                   TEXT REFERENCES repositories(repo_path),
   parent_snapshot_id          TEXT REFERENCES source_snapshots(snapshot_id),
-  source_kind                 TEXT,      -- git | file
+  source_kind                 TEXT,      -- git | file_external；历史摄取清单可为 file
   source_commit               TEXT,
   content_digest              TEXT,
   source_commit_committed_at  TEXT,
@@ -351,6 +351,87 @@ CREATE TABLE manual_documents(
   revision_history_json TEXT,
   uploaded_at        TEXT,
   edited_at          TEXT
+);
+
+-- 控制面认证会话。只保存不可逆的 token 哈希；原始会话令牌只经安全 Cookie 返回。
+-- 这些控制面事实不得复制进 RuntimeBundle 的正式知识投影。
+CREATE TABLE auth_sessions(
+  session_id       TEXT PRIMARY KEY,
+  token_hash       TEXT NOT NULL UNIQUE,
+  principal_id     TEXT NOT NULL,
+  roles_json       TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  expires_at       TEXT NOT NULL,
+  last_seen_at     TEXT NOT NULL,
+  revoked_at       TEXT,
+  revoked_reason   TEXT
+);
+CREATE INDEX idx_auth_sessions_principal ON auth_sessions(principal_id, revoked_at);
+CREATE INDEX idx_auth_sessions_expiry ON auth_sessions(expires_at);
+
+-- 人工 revision 的批准事实与异步候选发布任务。审批请求先在控制库中原子落账，
+-- worker 再在隔离候选快照中构建，验证通过前不得污染在线知识视图。
+CREATE TABLE publication_jobs(
+  job_id                 TEXT PRIMARY KEY,
+  idempotency_key        TEXT NOT NULL UNIQUE,
+  manual_document_id     TEXT NOT NULL,
+  document_id            TEXT NOT NULL,
+  revision_id            TEXT NOT NULL,
+  action                 TEXT NOT NULL,
+  parent_release_id      TEXT NOT NULL,
+  candidate_release_id   TEXT,
+  rules_fingerprint      TEXT NOT NULL,
+  requested_by           TEXT NOT NULL,
+  status                 TEXT NOT NULL,
+  stage                  TEXT NOT NULL,
+  attempts               INTEGER NOT NULL DEFAULT 0,
+  max_attempts           INTEGER NOT NULL DEFAULT 3,
+  lease_owner            TEXT,
+  lease_expires_at       TEXT,
+  progress_json          TEXT NOT NULL DEFAULT '{}',
+  error_code             TEXT,
+  error_message          TEXT,
+  retryable              INTEGER NOT NULL DEFAULT 0,
+  knowledge_digest       TEXT,
+  index_input_digest     TEXT,
+  staging_path           TEXT,
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL,
+  started_at             TEXT,
+  finished_at            TEXT,
+  activated_at           TEXT
+);
+CREATE INDEX idx_publication_jobs_manual
+  ON publication_jobs(manual_document_id, created_at);
+CREATE INDEX idx_publication_jobs_claim
+  ON publication_jobs(status, lease_expires_at, created_at);
+
+CREATE TABLE manual_publications(
+  manual_document_id       TEXT NOT NULL,
+  revision_id              TEXT NOT NULL,
+  document_id              TEXT NOT NULL,
+  job_id                   TEXT NOT NULL UNIQUE,
+  status                   TEXT NOT NULL,
+  parent_release_id        TEXT NOT NULL,
+  candidate_release_id     TEXT,
+  approved_by              TEXT NOT NULL,
+  approved_at              TEXT NOT NULL,
+  authorization_decision   TEXT NOT NULL,
+  authorization_basis      TEXT NOT NULL,
+  activated_at             TEXT,
+  created_at               TEXT NOT NULL,
+  updated_at               TEXT NOT NULL,
+  PRIMARY KEY(manual_document_id, revision_id)
+);
+CREATE INDEX idx_manual_publications_active
+  ON manual_publications(manual_document_id, status, activated_at);
+
+CREATE TABLE schema_migrations(
+  migration_id    TEXT PRIMARY KEY,
+  from_version    TEXT NOT NULL,
+  to_version      TEXT NOT NULL,
+  backup_path     TEXT,
+  applied_at      TEXT NOT NULL
 );
 
 -- ===================== 运行与发布 =====================

@@ -30,6 +30,8 @@ _KNOWN_CONFIGS: dict[str, str] = {
     "ingest_rules.json": "rules_version",
     "chunking.json": "chunking_profile_version",
     "retrieval.json": "retrieval_profile_version",
+    "corpus_profile.json": "corpus_profile_version",
+    "corpus_ingest.json": "corpus_ingest_profile_version",
     "governance.json": "governance_profile_version",
     "search_capabilities.json": "search_capabilities_profile_version",
     "ai.json": "ai_profile_version",
@@ -136,6 +138,14 @@ class ConfigBundle:
     @property
     def retrieval(self) -> ConfigFile:
         return self.file("retrieval.json")
+
+    @property
+    def corpus(self) -> ConfigFile:
+        return self.file("corpus_profile.json")
+
+    @property
+    def corpus_ingest(self) -> ConfigFile:
+        return self.file("corpus_ingest.json")
 
     @property
     def governance(self) -> ConfigFile:

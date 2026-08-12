@@ -1,4 +1,4 @@
-"""检索服务（L5）—— 附录 F `search-contract-2.0.0` 的唯一装配点。
+"""检索服务（L5）—— 附录 F `search-contract-2.1.0` 的唯一装配点。
 
 SEA-002 把文档搜索、组件/规范视图与 AI 内部工具定义为**同一个通用检索服务的
 不同调用方或查询模式**；SEA-014 要求它们共用同一响应契约，
@@ -17,11 +17,11 @@ ADR-008 之后不再有独立场景检索路径：``scenario_search`` 与
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 from ..analysis import TextAnalyzer, default_analyzer
-from .relevance import RelevanceJudge, Verdict
 from ..errors import ConfigurationError
 from ..identity import hash_parts
 from ..index.backends.base import (
@@ -53,16 +53,21 @@ from .contracts import (
     SearchResponse,
 )
 from .fusion import FusionProfile, reciprocal_rank_fusion
+from .relevance import RelevanceJudge, Verdict
 from .rerank import DEFAULT_FEATURE_WEIGHTS, RERANK_PROFILE_VERSION, FeatureReranker
 from .search_errors import UnsupportedSearchCapability
 
-__all__ = ["SearchRequest", "SearchService", "LICENSE_STATUS_FIELD"]
+__all__ = ["LICENSE_STATUS_FIELD", "SearchRequest", "SearchService"]
 
 LICENSE_STATUS_FIELD = "license_status"
 
 # 服务侧翻页守卫。没有它，一个恰好没有第 K+1 条的查询会把整个语料翻完；
 # 触发时按附录 F 记为 response_size_guard，并让 has_more 诚实地变成 null。
-_MAX_CANDIDATE_PAGES = 8
+# 文档级折叠后，一个文档的许多切片可能连续占据候选页。8 页只够证明
+# “第 K+1 个切片”，不足以证明“第 K+1 篇文档”；真实 scn-004 有 177 个候选，
+# 前 80 个只折成 7 篇文档。预算扩大到 32 页后能读完该集合，同时仍保留
+# response_size_guard，避免错误后端无界翻页。
+_MAX_CANDIDATE_PAGES = 32
 
 QueryLogSink = Callable[[Mapping[str, Any]], None]
 
@@ -219,8 +224,9 @@ class SearchService:
     def ai_search(self, query: str, **kwargs: Any) -> SearchResponse:
         """AI 内部工具调用：与其余调用方同契约、同执行路径（AIP-004）。"""
         kwargs.setdefault("channels", (RECALL_KEYWORD,))
-        return self.search(
-            SearchRequest(query=query, caller=CALLER_AI_TOOL, **_request_kwargs(kwargs))
+        return self._execute(
+            SearchRequest(query=query, caller=CALLER_AI_TOOL, **_request_kwargs(kwargs)),
+            fold_documents=False,
         )
 
     # ------------------------------------------------------------------
@@ -230,7 +236,9 @@ class SearchService:
     def search(self, request: SearchRequest) -> SearchResponse:
         return self._execute(request)
 
-    def _execute(self, request: SearchRequest) -> SearchResponse:
+    def _execute(
+        self, request: SearchRequest, *, fold_documents: bool = True
+    ) -> SearchResponse:
         limit = self._resolve_limit(request.limit)
         channels = self._resolve_channels(request.channels)
         degradations = self._check_filters(request.filters)
@@ -281,7 +289,7 @@ class SearchService:
                         ranks.append(key)
             # 证明存在第 K+1 条可展示主结果即可停止（附录 F）。
             probe, _ = self._eligible(merged, order, request, channel_ranks, judge)
-            if len(self._fold(probe)[0]) > limit:
+            if len(self._prepare_hits(probe, fold_documents=fold_documents)[0]) > limit:
                 break
             if page.backend_has_more is False:
                 exhausted = True
@@ -299,7 +307,12 @@ class SearchService:
         primary, exploratory = self._eligible(
             merged, order, request, channel_ranks, judge
         )
-        folded, eligible_count = self._fold(primary)
+        folded, eligible_count = self._prepare_hits(
+            primary, fold_documents=fold_documents
+        )
+        folded_exploratory, _ = self._prepare_hits(
+            exploratory, fold_documents=fold_documents
+        )
         results = folded[:limit]
         has_more = self._has_more(
             len(folded), limit, truncated=truncated, exhausted=exhausted
@@ -307,7 +320,14 @@ class SearchService:
 
         response = SearchResponse(
             contract_version=CONTRACT_VERSION,
-            query_id=self._query_id(request, channels, limit, filters, release_id),
+            query_id=self._query_id(
+                request,
+                channels,
+                limit,
+                filters,
+                release_id,
+                fold_documents=fold_documents,
+            ),
             capabilities_version=self._capabilities.contract_version,
             knowledge_snapshot_id=release.get("knowledge_snapshot_id"),
             index_release_id=release.get("index_release_id"),
@@ -320,7 +340,7 @@ class SearchService:
             total_candidates=total,
             total_candidates_relation=relation,
             has_more=has_more,
-            exploratory=tuple(exploratory[:limit]),
+            exploratory=tuple(folded_exploratory[:limit]),
             gap_notices=self._gap_notices,
             degradation_notices=tuple(degradations),
             service_truncated=truncated,
@@ -425,12 +445,15 @@ class SearchService:
         limit: int,
         filters: Sequence[FilterExpression],
         release_id: str,
+        *,
+        fold_documents: bool,
     ) -> str:
-        """由调用参数确定性导出，**不含调用方身份**。
+        """由调用参数与结果粒度确定性导出，**不含调用方身份**。
 
         确定性使评测回放与线上诊断能对同一次检索得到同一标识；
         随机 ID 会让「同一查询两次结果不同」无法与「两次是不同调用」区分开。
-        排除调用方是为了让 AC-SEA-11 的跨调用方一致性可以直接对比 query_id。
+        排除调用方身份，但必须纳入文档/切片粒度：两种粒度会产生不同结果集，
+        若共用标识，AI 草稿留存的 query_id 将无法准确回放当时证据。
         """
         return hash_parts(
             "query",
@@ -438,6 +461,7 @@ class SearchService:
             release_id,
             ",".join(channels),
             str(limit),
+            "document" if fold_documents else "chunk",
             "|".join(sorted(item.key() for item in filters)),
             "|".join(request.exact_anchors),
             request.query,
@@ -447,6 +471,20 @@ class SearchService:
     # ------------------------------------------------------------------
     # 阈值（SEA-009 / SEA-016）与去重折叠（SEA-008）
     # ------------------------------------------------------------------
+
+    @classmethod
+    def _prepare_hits(
+        cls, primary: Sequence[SearchHit], *, fold_documents: bool
+    ) -> tuple[list[SearchHit], int]:
+        """按调用入口选择展示粒度，同时保持统一的命中契约。
+
+        普通搜索按文档折叠，避免一个文档的多个切片占据多个结果位；AI 工具需要
+        多个切片作为不同段落的证据，因此只执行原有的去重簇折叠。该选择是服务
+        内部行为，不由 HTTP 请求或可伪造的 ``caller`` 字段控制。
+        """
+        if fold_documents:
+            return cls._fold(primary)
+        return cls._deduplicate_chunks(primary)
 
     def _judge(self, query: str, release_id: str) -> RelevanceJudge:
         """为本次查询构建相关性判定器（统计只取一次）。"""
@@ -502,21 +540,68 @@ class SearchService:
 
     @staticmethod
     def _fold(primary: Sequence[SearchHit]) -> tuple[list[SearchHit], int]:
-        """SEA-008：同一去重簇最多展示一个主结果。
+        """SEA-008：文档先按 ``document_id``、再按去重簇折叠。
 
-        ``dedup_cluster_id`` 为空时按该命中的类型主键视为**独立簇**。
-        把所有空簇合并成一簇会让绝大多数结果（语料里绝大部分文档不属于任何簇）
-        被折叠到只剩一条——这是最容易写出来又最难察觉的实现错误。
+        输入已按最终排名排序，因此每篇文档保留的必然是排名最高的切片。
+        ``document_match_count`` 只统计获胜文档自己的已观测合格切片；跨文档的
+        镜像簇成员不会混入这个数字。主结果与探索区分别调用本方法，所以计数也
+        严格局限于各自区域。符号结果不按文档折叠，仍以 ``symbol_id`` 为稳定身份。
         """
-        seen: set[str] = set()
+        document_counts: dict[str, int] = {}
+        for hit in primary:
+            if hit.result_kind == RESULT_KIND_CHUNK and hit.document_id is not None:
+                document_counts[hit.document_id] = document_counts.get(hit.document_id, 0) + 1
+
+        seen_documents: set[str] = set()
+        seen_clusters: set[str] = set()
+        seen_symbols: set[str] = set()
         folded: list[SearchHit] = []
+        for hit in primary:
+            if hit.result_kind == RESULT_KIND_SYMBOL:
+                symbol_id = hit.symbol_id or ""
+                if symbol_id in seen_symbols:
+                    continue
+                seen_symbols.add(symbol_id)
+                folded.append(hit)
+                continue
+
+            document_id = hit.document_id or ""
+            if document_id in seen_documents:
+                continue
+            seen_documents.add(document_id)
+            if hit.dedup_cluster_id and hit.dedup_cluster_id in seen_clusters:
+                continue
+            if hit.dedup_cluster_id:
+                seen_clusters.add(hit.dedup_cluster_id)
+            folded.append(
+                replace(hit, document_match_count=document_counts[document_id])
+            )
+        return folded, len(folded)
+
+    @staticmethod
+    def _deduplicate_chunks(
+        primary: Sequence[SearchHit],
+    ) -> tuple[list[SearchHit], int]:
+        """保留 AI 所需的切片粒度，仅按原有去重簇规则消除镜像命中。"""
+        document_counts: dict[str, int] = {}
+        for hit in primary:
+            if hit.result_kind == RESULT_KIND_CHUNK and hit.document_id is not None:
+                document_counts[hit.document_id] = document_counts.get(hit.document_id, 0) + 1
+
+        seen: set[str] = set()
+        selected: list[SearchHit] = []
         for hit in primary:
             cluster = hit.dedup_cluster_id or f"{hit.result_kind}:{_primary_id(hit)}"
             if cluster in seen:
                 continue
             seen.add(cluster)
-            folded.append(hit)
-        return folded, len(folded)
+            if hit.result_kind == RESULT_KIND_CHUNK and hit.document_id is not None:
+                hit = replace(
+                    hit,
+                    document_match_count=document_counts[hit.document_id],
+                )
+            selected.append(hit)
+        return selected, len(selected)
 
     @staticmethod
     def _has_more(
@@ -646,6 +731,7 @@ class SearchService:
             document_id=candidate.document_id,
             revision_id=candidate.revision_id,
             chunk_id=candidate.chunk_id,
+            document_match_count=1,
             **_common_fields(candidate),
             match_reason=verdict.reason,
         )
@@ -659,6 +745,7 @@ class SearchService:
             document_id=candidate.document_id,
             revision_id=candidate.revision_id,
             chunk_id=candidate.chunk_id,
+            document_match_count=None,
             symbol_id=candidate.symbol_id,
             symbol_name=candidate.symbol_name,
             symbol_kind=candidate.symbol_kind,

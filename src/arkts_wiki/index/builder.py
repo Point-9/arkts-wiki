@@ -23,9 +23,10 @@ import json
 import os
 import sqlite3
 from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 from ..analysis import ANALYZER_PROFILE_VERSION, TextAnalyzer, default_analyzer
 from ..errors import ConfigurationError
@@ -33,7 +34,6 @@ from ..identity import hash_parts
 from ..logging_setup import StageLogger
 from ..service.capabilities import (
     CAPABILITIES_VERSION,
-    CONDITIONAL_FILTER_FIELDS,
     CORE_FILTER_FIELDS,
     FilterCapability,
     SearchCapabilities,
@@ -61,13 +61,14 @@ __all__ = [
     "release_dir",
 ]
 
-INDEX_BUILDER_VERSION = "index-builder-2.0.0"
+INDEX_BUILDER_VERSION = "index-builder-2.2.0"
 
 _UNRESOLVED_VERSION_STATUSES = ("explicit_unparsed", "unknown")
 
 # §9.2 的条件必填矩阵。键是 source_kind，值是该来源类型必须解析到的字段。
 _REQUIRED_BY_SOURCE_KIND: Mapping[str, tuple[str, ...]] = {
     "git": ("upstream_url", "source_commit", "source_commit_committed_at", "fetched_at"),
+    "file_external": ("upstream_url", "fetched_at"),
     "manual_external": ("upstream_url", "manual_revision", "edited_at"),
     "manual_internal": ("manual_revision", "edited_at"),
     "ai_draft": (),
@@ -130,6 +131,7 @@ class _Row:
     upstream_url: str | None
     upstream_url_status: str | None
     source_commit: str | None
+    source_commit_committed_at: str | None
     fetched_at: str | None
     edited_at: str | None
     manual_revision: str | None = None
@@ -140,6 +142,16 @@ class _Row:
 
 class IndexBuilder:
     """从知识库派生检索资产并冻结能力声明。"""
+
+    @property
+    def index_builder_version(self) -> str:
+        """Stable build-identity input consumed by managed publication flows."""
+        return INDEX_BUILDER_VERSION
+
+    @property
+    def search_contract_version(self) -> str:
+        """Search response contract frozen into this builder's release identity."""
+        return _search_contract_version()
 
     def __init__(
         self,
@@ -183,7 +195,12 @@ class IndexBuilder:
     # ------------------------------------------------------------------
 
     def build(
-        self, db_path: str, work_root: str, *, release_id: str | None = None
+        self,
+        db_path: str,
+        work_root: str,
+        *,
+        release_id: str | None = None,
+        vector_cache_root: str | None = None,
     ) -> BuildResult:
         if not os.path.exists(db_path):
             raise ConfigurationError(f"知识库不存在: {db_path}")
@@ -274,7 +291,7 @@ class IndexBuilder:
             connection.close()
 
         embedding_profile, vector_stats = self._build_vectors(
-            directory, work_root, vector_ids, vector_texts
+            directory, vector_cache_root or work_root, vector_ids, vector_texts
         )
         counts.update(vector_stats)
         capabilities = self._freeze_capabilities(
@@ -346,6 +363,7 @@ class IndexBuilder:
                 upstream_url=row["upstream_url"],
                 upstream_url_status=row["upstream_url_status"],
                 source_commit=row["source_commit"],
+                source_commit_committed_at=row["source_commit_committed_at"],
                 fetched_at=row["fetched_at"],
                 edited_at=row["edited_at"],
                 manual_revision=row["manual_revision"],
@@ -358,19 +376,29 @@ class IndexBuilder:
                    s.api_level, s.arkts_language_version, s.version_status,
                    s.authority_level, s.is_crossplatform, s.syscap,
                    s.name, s.qualified_name, s.signature, s.description,
-                   s.upstream_url AS symbol_upstream_url,
-                   d.document_id, d.doc_type, d.lifecycle_state, d.source_commit,
-                   d.source_commit_committed_at, d.upstream_url, d.upstream_url_status,
-                   d.fetched_at, d.edited_at
+                   COALESCE(s.upstream_url, d.upstream_url, ss.remote)
+                       AS resolved_upstream_url,
+                   CASE
+                     WHEN COALESCE(s.upstream_url, d.upstream_url, ss.remote) IS NOT NULL
+                       THEN 'resolved'
+                     ELSE COALESCE(d.upstream_url_status, 'missing')
+                   END AS resolved_upstream_url_status,
+                   d.document_id, d.doc_type, d.lifecycle_state,
+                   COALESCE(d.source_commit, ss.source_commit) AS resolved_source_commit,
+                   COALESCE(d.source_commit_committed_at, ss.source_commit_committed_at)
+                       AS resolved_source_commit_committed_at,
+                   COALESCE(d.fetched_at, ss.fetched_at, ss.created_at)
+                       AS resolved_fetched_at,
+                   d.edited_at
             FROM symbols s
             LEFT JOIN documents d
                    ON d.repo_path = s.repo_path AND d.file_path = s.file_path
+            LEFT JOIN source_snapshots ss ON ss.snapshot_id = s.snapshot_id
         """
         for row in _dict_rows(connection, symbol_sql):
             level = row["api_level"]
-            # 符号有自己的上游链接事实；声明文件通常不对应任何文档，
-            # 只看文档侧会把「符号自带链接」误报成缺失。
-            upstream = row["symbol_upstream_url"] or row["upstream_url"]
+            # 大多数声明符号不对应 documents 行；snapshot 是它们的固定 commit、
+            # commit 时间和抓取时间的事实来源。只看文档侧会把整批符号误报缺失。
             yield _Row(
                 result_kind="symbol",
                 primary_id=row["symbol_id"],
@@ -387,11 +415,14 @@ class IndexBuilder:
                 version_status=row["version_status"],
                 api_level_min=level,
                 api_level_max=level,
-                published_at=row["source_commit_committed_at"],
-                upstream_url=upstream,
-                upstream_url_status=row["upstream_url_status"],
-                source_commit=row["source_commit"],
-                fetched_at=row["fetched_at"],
+                published_at=row["resolved_source_commit_committed_at"],
+                upstream_url=row["resolved_upstream_url"],
+                upstream_url_status=row["resolved_upstream_url_status"],
+                source_commit=row["resolved_source_commit"],
+                source_commit_committed_at=row[
+                    "resolved_source_commit_committed_at"
+                ],
+                fetched_at=row["resolved_fetched_at"],
                 edited_at=row["edited_at"],
                 is_crossplatform=bool(row["is_crossplatform"]),
                 syscap=row["syscap"],
@@ -556,6 +587,7 @@ class IndexBuilder:
             json.dumps(
                 self._embedder.profile() if self._embedder else {}, sort_keys=True
             ),
+            _search_contract_version(),
             INDEX_BUILDER_VERSION,
             length=16,
         )
@@ -570,6 +602,7 @@ class IndexBuilder:
             {
                 "release_id": result.release_id,
                 "index_builder_version": INDEX_BUILDER_VERSION,
+                "search_contract_version": _search_contract_version(),
                 "facet_schema_version": FACET_SCHEMA_VERSION,
                 "platform_rule_version": self._resolver.rule_version,
                 "analyzer_profile": result.analyzer_profile,
@@ -678,18 +711,23 @@ class ReleaseRegistry:
             "SELECT release_id, knowledge_digest, validation_passed, is_active,"
             " built_at, activated_at FROM index_releases ORDER BY built_at"
         )
-        columns = (
-            "release_id knowledge_digest validation_passed is_active built_at activated_at"
-        ).split()
+        columns = [
+            "release_id",
+            "knowledge_digest",
+            "validation_passed",
+            "is_active",
+            "built_at",
+            "activated_at",
+        ]
         return [dict(zip(columns, row)) for row in rows]
 
 
 _ISSUE_REQUIREMENTS: Mapping[str, str] = {
     "source_not_registered": "来源必须在 config/m0_sources.json 登记，否则无法判定 source_kind（附录 F）",
-    "missing_upstream_url": "§9.2：Git 与人工外部来源必须记录原始 URL",
+    "missing_upstream_url": "§9.2：Git、文件外部与人工外部来源必须记录原始 URL",
     "missing_source_commit": "§9.2：Git 来源必须记录固定 commit",
     "missing_source_commit_committed_at": "§9.2：Git 来源必须记录 commit 时间",
-    "missing_fetched_at": "§9.2：Git 来源必须记录抓取时间",
+    "missing_fetched_at": "§9.2：Git 与文件外部来源必须记录抓取时间",
     "missing_manual_revision": "§9.2：人工来源必须记录人工修订号",
     "missing_edited_at": "§9.2：人工来源必须记录人工编辑时间",
     "upstream_url_unresolved": "§9.2：外部内容的必填来源链接未解决时不得发布（MAN-006）",
@@ -699,9 +737,9 @@ _ISSUE_REQUIREMENTS: Mapping[str, str] = {
 def _source_index(sources_config: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     """仓库路径 -> 来源标识与来源类型。
 
-    ``file_sources`` 是非 Git 的外部资料（当前为 ArkTS 规范 PDF），
-    按附录 F 的枚举归为 ``manual_external``——它既不是 Git 来源，
-    也不是内部原创，伪装成 ``git`` 会要求它提供并不存在的 commit。
+    ``file_sources`` 是由摄取管线冻结的非 Git 外部资料（当前为 ArkTS 规范 PDF），
+    归为 ``file_external``：要求真实上游 URL 与抓取时间，但不伪造 Git commit，
+    也不伪造只适用于人工投稿的 manual revision。
 
     ``manual_spaces`` 是人工文档的发布目的地（MAN-007）。不登记它们，
     已发布的人工文档会整批被判为 ``source_not_registered`` 而拦住发布。
@@ -710,7 +748,7 @@ def _source_index(sources_config: Mapping[str, Any]) -> dict[str, dict[str, str]
     for source in sources_config.get("git_sources", []):
         index[source["repo_path"]] = {"id": source["id"], "kind": "git"}
     for source in sources_config.get("file_sources", []):
-        index[source["root_path"]] = {"id": source["id"], "kind": "manual_external"}
+        index[source["root_path"]] = {"id": source["id"], "kind": "file_external"}
     for space in sources_config.get("manual_spaces", []):
         index[space["repo_path"]] = {"id": space["id"], "kind": space["kind"]}
     return index
@@ -796,7 +834,14 @@ def _read_only_uri(path: str) -> str:
 
 
 def _utcnow() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
+
+
+def _search_contract_version() -> str:
+    """Late import keeps the index package independent during module initialization."""
+    from ..service.contracts import CONTRACT_VERSION
+
+    return CONTRACT_VERSION
 
 
 def _write_json(path: str, payload: Mapping[str, Any]) -> None:
