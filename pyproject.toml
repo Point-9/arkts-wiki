@@ -11,14 +11,33 @@ dependencies = [
     "pypdf>=6.0",
     "json5>=0.9",
     "jsonschema>=4.20",
+    # SEA-015 的分析管线：分词器版本必须固定，切分结果随版本变化会静默改变检索行为
+    "jieba==0.42.1",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = [
+    "pytest>=8.0",
+    "fastapi>=0.110",
+    "httpx>=0.27",
+    "fastembed>=0.8",
+    "opensearch-py>=2.4",
+]
+http = ["fastapi>=0.110", "uvicorn>=0.27"]
+# DEC-005：ONNX 轻量嵌入，不引入 PyTorch
+semantic = ["fastembed>=0.8"]
+opensearch = ["opensearch-py>=2.4"]
 
 [project.scripts]
 arkts-wiki-ingest = "arkts_wiki.cli.ingest:main"
 arkts-wiki-evaluate = "arkts_wiki.cli.evaluate:main"
+arkts-wiki-release = "arkts_wiki.cli.release:main"
+arkts-wiki-serve = "arkts_wiki.cli.serve:main"
+arkts-wiki-migrate = "arkts_wiki.cli.migrate:main"
+arkts-wiki-publish = "arkts_wiki.cli.publish:main"
+arkts-wiki-auth = "arkts_wiki.cli.auth:main"
+arkts-wiki-repair-provenance = "arkts_wiki.cli.repair_provenance:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

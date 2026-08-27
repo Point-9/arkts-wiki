@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 from ..config import ConfigBundle
 from ..errors import FailureCollector
@@ -56,6 +56,22 @@ _SECTION_FILES = {
     "relations": "relations.jsonl",
     "configs": "configs.jsonl",
 }
+
+# MAN-007：人工文档使用独立命名空间，不得被 Git 同名路径覆盖。
+#
+# 文档身份是 h(repo_path, file_path)，只要没有来源占用该前缀，Git 语料就**不可能**
+# 生成与人工文档相同的标识。这条检查把"不会占用"从约定变成结构事实——
+# 靠约定的话，某天新增一个 repo_path 恰好落在前缀下，覆盖会静默发生。
+_MANUAL_PREFIX = "manual/"
+
+
+def _reject_manual_namespace(repo_path: str, source_id: object) -> None:
+    if repo_path == "manual" or repo_path.startswith(_MANUAL_PREFIX):
+        raise ValueError(
+            f"来源 {source_id!r} 的 repo_path {repo_path!r} 落在人工文档命名空间内；"
+            "MAN-007 要求人工文档不得被 Git 同名路径覆盖"
+        )
+
 
 
 @dataclass
@@ -117,6 +133,7 @@ class IngestPipeline:
         work_root: str,
         parser_service_dir: str | None = None,
         node_service: NodeParserService | None = None,
+        source_config: Mapping[str, Any] | None = None,
     ) -> None:
         self._configs = configs
         self._mirror_root = os.path.abspath(mirror_root)
@@ -131,6 +148,7 @@ class IngestPipeline:
             ))), "tools", "arkts-parser")
         )
         self._service = node_service
+        self._source_config = source_config or self._configs.sources.data
         self._log = StageLogger("ingest.pipeline")
 
     # -- 目录 -----------------------------------------------------------
@@ -191,7 +209,7 @@ class IngestPipeline:
 
     def _iter_sources(self, source_ids: Sequence[str] | None, result: PipelineResult):
         wanted = set(source_ids) if source_ids else None
-        config = self._configs.sources.data
+        config = self._source_config
         for source in config.get("git_sources", []):
             if wanted and source["id"] not in wanted:
                 continue
@@ -224,8 +242,10 @@ class IngestPipeline:
             self._configs.ingest_rules.data,
             snapshot_root=self.snapshot_root,
             stage_root=self.stage_root,
+            rules_fingerprint=self._configs.rules_fingerprint,
         )
         repo_path = source.get("repo_path") or source["root_path"]
+        _reject_manual_namespace(repo_path, source.get("id"))
         snapshot = builder.build(source, reader, (document_exclusions or {}).get(repo_path, {}))
         ctx = ParseContext(
             snapshot=snapshot.meta,
@@ -249,7 +269,10 @@ class IngestPipeline:
 
         snapshot, ctx = self.prepare(source, reader, document_exclusions)
         registry = self._build_registry()
-        ingest = IncrementalIngest(registry, DeltaAssembler())
+        ingest = IncrementalIngest(
+            registry,
+            DeltaAssembler(upstream_remotes=self._upstream_remotes()),
+        )
         return ingest.apply(
             changeset,
             snapshot.meta,
@@ -322,7 +345,7 @@ class IngestPipeline:
             for records in result.parsed.values()
             for record in records.get("symbols", ())
         ]
-        assembler = DeltaAssembler()
+        assembler = DeltaAssembler(upstream_remotes=self._upstream_remotes())
         delta, report = assembler.assemble(
             [_meta_to_dict(item) for item in result.snapshots],
             result.parsed,
@@ -350,6 +373,15 @@ class IngestPipeline:
                 "id_collisions_detected", count=result.applied.report.total_collisions
             )
 
+    def _upstream_remotes(self) -> dict[str, str]:
+        """Return trusted, versioned repository remotes for provenance URLs."""
+
+        return {
+            str(source["repo_path"]): str(source["remote"])
+            for source in self._source_config.get("git_sources", [])
+            if source.get("repo_path") and source.get("remote")
+        }
+
     def write_run_report(self, result: PipelineResult, path: str) -> None:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         collector = FailureCollector("pipeline")
@@ -374,7 +406,9 @@ def _meta_to_dict(meta: SnapshotMeta) -> dict:
         "repo_path": meta.repo_path,
         "source_kind": meta.source_kind,
         "commit": meta.commit,
+        "tree": meta.tree,
         "content_digest": meta.content_digest,
+        "included_manifest_digest": meta.content_digest,
         "source_commit_committed_at": meta.source_commit_committed_at,
         "authority_level": meta.authority_level,
         "corpus_dialect": meta.corpus_dialect,

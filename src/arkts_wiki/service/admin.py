@@ -31,9 +31,11 @@ from ..knowledge.store import KnowledgeStore
 __all__ = [
     "ADMIN_SERVICE_VERSION",
     "LICENSE_STATUSES",
+    "LIFECYCLE_STATES",
     "ALLOWED_USES",
     "REVIEW_STATUSES",
     "LicensePolicy",
+    "GovernanceConflict",
     "AdminService",
 ]
 
@@ -41,6 +43,12 @@ ADMIN_SERVICE_VERSION = "admin-1.0.0"
 
 # LIC-001
 LICENSE_STATUSES = ("approved", "pending", "denied")
+
+# 管理员可设置的生命周期状态（附录 C 审核队列页：发布/撤回/废弃/归档/恢复）。
+#
+# ``tombstoned`` 故意不在列内：它由上游删除推导而来（§4.7），是事实不是决策。
+# 允许人工置为 tombstoned 等于允许用审核动作伪造一条「上游已删除」的记录。
+LIFECYCLE_STATES = ("published", "experimental", "withdrawn", "deprecated", "archived")
 
 # LIC-002：批准是分用途的，不是一个布尔量。
 ALLOWED_USES = ("internal_search", "full_text_display", "ai_context", "public_publish")
@@ -78,6 +86,12 @@ class LicensePolicy:
 
     def permits(self, use: str) -> bool:
         return self.status == "approved" and use in self.allowed_uses
+
+
+class GovernanceConflict(ConfigurationError):
+    """普通治理接口与人工文档状态机发生冲突。"""
+
+    code = "manual_document_requires_manual_workflow"
 
 
 class AdminService:
@@ -296,6 +310,7 @@ class AdminService:
             )
         if not reviewer:
             raise ConfigurationError("审核必须记录审核人")
+        self._reject_manual_document(document_id)
         before = self._store.fetch(
             "SELECT review_status FROM documents WHERE document_id = ?", [document_id]
         )
@@ -312,6 +327,115 @@ class AdminService:
             object_id=document_id,
             before={"review_status": before[0][0]},
             after={"review_status": status, "note": note},
+        )
+
+    def set_lifecycle_state(
+        self, *, document_id: str, state: str, actor: str, reason: str = ""
+    ) -> None:
+        """发布 / 撤回 / 废弃 / 归档 / 恢复（附录 C 审核队列页）。
+
+        不定义状态机。真实语料里同时存在摄取写入的 ``published`` 与 ``experimental``，
+        再叠一层人造的合法转移图只会把合法数据判成非法。这里只约束取值域，
+        变更历史由 ``audit_events`` 完整保留。
+        """
+        if state not in LIFECYCLE_STATES:
+            raise ConfigurationError(
+                f"未知生命周期状态 {state!r}；可选 {list(LIFECYCLE_STATES)}"
+                "（tombstoned 由上游删除推导，不得人工设置）"
+            )
+        if not actor:
+            raise ConfigurationError("生命周期变更必须记录操作人")
+        self._reject_manual_document(document_id)
+        before = self._store.fetch(
+            "SELECT lifecycle_state FROM documents WHERE document_id = ?", [document_id]
+        )
+        if not before:
+            raise ConfigurationError(f"文档不存在: {document_id}")
+        if before[0][0] == "tombstoned":
+            raise ConfigurationError(
+                f"{document_id} 已因上游删除而墓碑化，不得通过审核动作改回其它状态"
+            )
+        self._store.upsert(
+            "documents",
+            [{"document_id": document_id, "lifecycle_state": state, "edited_at": _utcnow()}],
+        )
+        self._audit(
+            actor=actor,
+            action="document.lifecycle",
+            object_type="document",
+            object_id=document_id,
+            before={"lifecycle_state": before[0][0]},
+            after={"lifecycle_state": state, "reason": reason},
+        )
+
+    def review_queue(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """人工来源待审列表。
+
+        冻结 Git/PDF 语料已经进入知识库，它们的 ``review_status`` 为 NULL 只表示
+        尚未登记治理决策，不代表它们是人工投稿。把这批存量语料放进投稿审核队列
+        会制造上万条伪待办，因此这里只接受 MAN-007 保留的 ``manual/`` 命名空间。
+        ``review_status`` 为 NULL 仍归为 ``unreviewed``。
+        """
+        sql = (
+            "SELECT document_id, title, repo_path, file_path, language, doc_type,"
+            " authority_level, lifecycle_state, COALESCE(review_status, 'unreviewed'),"
+            " license_status, upstream_url_status, edited_at FROM documents"
+            " WHERE repo_path GLOB ?"
+        )
+        params: list[Any] = ["manual/*"]
+        if status:
+            if status not in REVIEW_STATUSES:
+                raise ConfigurationError(
+                    f"未知审核状态 {status!r}；可选 {list(REVIEW_STATUSES)}"
+                )
+            sql += " AND COALESCE(review_status, 'unreviewed') = ?"
+            params.append(status)
+        sql += " ORDER BY COALESCE(edited_at, ''), document_id LIMIT ?"
+        params.append(limit)
+        names = (
+            "document_id title repo_path file_path language doc_type authority_level"
+            " lifecycle_state review_status license_status upstream_url_status edited_at"
+        ).split()
+        return [dict(zip(names, row)) for row in self._store.fetch(sql, params)]
+
+    # ------------------------------------------------------------------
+    # 来源仓库登记
+    # ------------------------------------------------------------------
+
+    def register_remote(
+        self, *, repo_path: str, remote: str, registered_by: str, rationale: str
+    ) -> None:
+        """登记已批准的远程地址。
+
+        这不是为了拉取代码（M1 不做远程同步，DEC-013），而是 **SEA-013 的必要前提**：
+        没有 host → 仓库的映射，粘贴上游 URL 就无从定位。当前 ``repositories.remote``
+        与 ``source_snapshots.remote`` 均为 NULL，因此链接定位对任何输入都返回
+        ``remote_not_registered``——这是如实反映，不是缺陷。
+
+        地址必须是 **https**：写入 ssh 或本地路径对定位无用，反而会让“已登记”失真。
+        """
+        if not remote.startswith("https://"):
+            raise ConfigurationError(
+                f"远程地址必须是 https：{remote!r}。该地址用于将用户粘贴的文档链接"
+                "映射回仓库（SEA-013），ssh 与本地路径无法承担这个作用"
+            )
+        if not registered_by or not rationale:
+            raise ConfigurationError("远程地址登记必须记录登记人与依据")
+        before = self._store.fetch(
+            "SELECT remote FROM repositories WHERE repo_path = ?", [repo_path]
+        )
+        if not before:
+            raise ConfigurationError(f"来源仓库不存在: {repo_path}")
+        self._store.upsert("repositories", [{"repo_path": repo_path, "remote": remote}])
+        self._audit(
+            actor=registered_by,
+            action="repository.register_remote",
+            object_type="repository",
+            object_id=repo_path,
+            before={"remote": before[0][0]},
+            after={"remote": remote, "rationale": rationale},
         )
 
     # ------------------------------------------------------------------
@@ -388,6 +512,16 @@ class AdminService:
     # 审计（每次变更都必须留痕）
     # ------------------------------------------------------------------
 
+    def _reject_manual_document(self, document_id: str) -> None:
+        rows = self._store.fetch(
+            "SELECT repo_path FROM documents WHERE document_id=?", (document_id,)
+        )
+        if rows and str(rows[0][0] or "").startswith("manual/"):
+            raise GovernanceConflict(
+                "人工文档只能按 manual_document_id 经过人工审核/发布状态机，"
+                "不得调用普通 document 治理接口"
+            )
+
     def _audit(
         self,
         *,
@@ -417,6 +551,10 @@ class AdminService:
                 "occurred_at": occurred_at,
             }],
         )
+        # 审计与它前面的治理事实属于同一 SQLite 事务。若调用方已经打开显式
+        # Unit of Work，此 commit 会由 KnowledgeStore 延迟到最外层；否则在此落盘，
+        # 避免留下一个跨请求悬空事务。
+        self._store.commit()
 
     # ------------------------------------------------------------------
     # 标识分配

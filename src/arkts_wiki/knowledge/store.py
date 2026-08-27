@@ -20,9 +20,12 @@ import json
 import os
 import re
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any, Iterator, Sequence
 
 from ..errors import ContractViolation
 from ..identity import document_id
@@ -38,7 +41,7 @@ __all__ = [
     "StoreReport",
 ]
 
-KNOWLEDGE_SCHEMA_VERSION = "knowledge-1.0.0"
+KNOWLEDGE_SCHEMA_VERSION = "knowledge-1.1.0"
 DIGEST_VERSION = "knowledge-digest-1.0.0"
 
 # 检索索引删除的分批大小。取值远大于主键查询的批量：那里是索引查找，
@@ -177,6 +180,11 @@ class KnowledgeStore(ABC):
     @abstractmethod
     def rollback(self) -> None: ...
 
+    @abstractmethod
+    def transaction(self) -> Any:
+        """在整个多语句工作单元期间持有写锁，异常时整体回滚。"""
+        ...
+
     # -- 检索索引 -------------------------------------------------------
 
     @abstractmethod
@@ -233,16 +241,130 @@ class KnowledgeStore(ABC):
         self.close()
 
 
+class _Rows(list):
+    """已在锁内取完的结果集。
+
+    保留 ``fetchone``/``fetchall``/``rowcount`` 以兼容既有调用点，同时确保**不会**
+    有惰性游标逃出锁外——游标绑定在连接上，在别的线程里继续取行等于绕过串行化。
+    """
+
+    __slots__ = ("rowcount",)
+
+    def __init__(self, rows: Any, rowcount: int) -> None:
+        super().__init__(rows)
+        self.rowcount = rowcount
+
+    def fetchall(self) -> list:
+        return list(self)
+
+    def fetchone(self):
+        return self[0] if self else None
+
+
+class _SerializedConnection:
+    """把 sqlite3 连接的每次调用串行化。
+
+    起因是同一类缺陷第二次出现：FastAPI 的同步端点跑在线程池里，每个请求线程
+    不同，sqlite3 默认的同线程检查会让写入直接抛
+    ``SQLite objects created in a thread can only be used in that same thread``。
+    P4 已在检索后端踩过一次，这里是写入侧。CLI 与批量管线是单线程的，
+    永远暴露不了这个问题，只有端到端请求才会。
+
+    用代理而不是逐个方法加锁：本类有 50 多个方法会碰连接，漏掉任何一个都是
+    间歇性崩溃。代理让"必须持锁"成为结构性事实而不是编码纪律。
+
+    **保证的**：单条语句连同取行不会跨线程交错，连接对象不会被并发使用。
+    **不保证的**：多语句逻辑操作的跨线程原子性。当前写入方要么是单线程批量
+    管线，要么是主键互不相同的单行写入，因此够用；将来若出现并发的多语句事务，
+    需要改成在整个操作上持锁。
+    """
+
+    __slots__ = ("_conn", "_lock", "_transaction_depth", "_rollback_only")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._lock = threading.RLock()
+        self._transaction_depth = 0
+        self._rollback_only = False
+
+    def execute(self, *args: Any, **kwargs: Any) -> _Rows:
+        with self._lock:
+            cursor = self._conn.execute(*args, **kwargs)
+            return _Rows(cursor.fetchall(), cursor.rowcount)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> _Rows:
+        with self._lock:
+            cursor = self._conn.executemany(*args, **kwargs)
+            return _Rows((), cursor.rowcount)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> None:
+        with self._lock:
+            self._conn.executescript(*args, **kwargs)
+
+    def commit(self) -> None:
+        with self._lock:
+            if self._transaction_depth == 0:
+                self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            if self._transaction_depth:
+                self._rollback_only = True
+            else:
+                self._conn.rollback()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """持锁覆盖整个事务，并允许旧代码中的 ``commit`` 安全嵌套。"""
+        with self._lock:
+            outermost = self._transaction_depth == 0
+            if outermost and not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            if outermost:
+                self._rollback_only = False
+            self._transaction_depth += 1
+            try:
+                yield
+            except Exception:
+                self._rollback_only = True
+                raise
+            finally:
+                self._transaction_depth -= 1
+                if outermost:
+                    try:
+                        if self._rollback_only:
+                            self._conn.rollback()
+                        else:
+                            self._conn.commit()
+                    finally:
+                        self._rollback_only = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
 class SqliteKnowledgeStore(KnowledgeStore):
     """M0 的 SQLite 实现（ADR-003）。"""
 
-    def __init__(self, db_path: str, *, create: bool = True) -> None:
+    def __init__(
+        self, db_path: str, *, create: bool = True, read_only: bool = False
+    ) -> None:
         self._path = os.path.abspath(db_path)
         exists = os.path.exists(self._path)
+        if read_only:
+            create = False
         if not exists and not create:
             raise FileNotFoundError(f"知识库不存在: {self._path}")
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-        self._conn = sqlite3.connect(self._path)
+        target = (
+            f"file:{Path(self._path).as_posix()}?mode=ro"
+            if read_only
+            else self._path
+        )
+        self._conn = _SerializedConnection(
+            sqlite3.connect(target, check_same_thread=False, uri=read_only)
+        )
         self._log = StageLogger("knowledge.store")
         self._columns: dict[str, tuple[str, ...]] = {}
         self._primary_keys: dict[str, str] = {}
@@ -438,6 +560,10 @@ class SqliteKnowledgeStore(KnowledgeStore):
         在异常处理路径上把真正的失败原因顶掉。
         """
         self._conn.rollback()
+
+    def transaction(self) -> Any:
+        """返回持有连接级可重入写锁的事务上下文。"""
+        return self._conn.transaction()
 
     # -- 检索索引 -------------------------------------------------------
 

@@ -30,9 +30,21 @@ _KNOWN_CONFIGS: dict[str, str] = {
     "ingest_rules.json": "rules_version",
     "chunking.json": "chunking_profile_version",
     "retrieval.json": "retrieval_profile_version",
+    "corpus_profile.json": "corpus_profile_version",
+    "corpus_ingest.json": "corpus_ingest_profile_version",
     "governance.json": "governance_profile_version",
+    "search_capabilities.json": "search_capabilities_profile_version",
+    "ai.json": "ai_profile_version",
+    "manual_spaces.json": "manual_spaces_version",
     "m0_sources.json": "set_id",
 }
+
+# 不参与规则指纹的配置：它们不影响任何派生产物（切片、知识事实、索引）。
+#
+# 指纹的用途是「无变化短路」与发布标识。把 AI 运行参数算进去，意味着调一个
+# 检索次数上限就会使 rules_fingerprint 变化 -> 索引发布 ID 变化 -> 全量重摄取
+# 与重嵌入（实测约 1 小时）。这些配置仍然登记在册并进入发布清单，可追溯性不受影响。
+_NON_DERIVING_CONFIGS = frozenset({"ai.json"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,9 +98,11 @@ class ConfigBundle:
         return files
 
     def _compute_fingerprint(self) -> str:
-        """指纹覆盖全部配置内容，任一配置变化都会改变指纹。"""
+        """指纹覆盖全部**影响派生产物**的配置，任一变化都会改变指纹。"""
         parts: list[str] = []
         for name in sorted(self._files):
+            if name in _NON_DERIVING_CONFIGS:
+                continue
             entry = self._files[name]
             parts.append(f"{name}={entry.version}:{entry.sha256}")
         return hash_parts("rules", *parts, length=24)
@@ -126,8 +140,28 @@ class ConfigBundle:
         return self.file("retrieval.json")
 
     @property
+    def corpus(self) -> ConfigFile:
+        return self.file("corpus_profile.json")
+
+    @property
+    def corpus_ingest(self) -> ConfigFile:
+        return self.file("corpus_ingest.json")
+
+    @property
     def governance(self) -> ConfigFile:
         return self.file("governance.json")
+
+    @property
+    def search_capabilities(self) -> ConfigFile:
+        return self.file("search_capabilities.json")
+
+    @property
+    def ai(self) -> ConfigFile:
+        return self.file("ai.json")
+
+    @property
+    def manual_spaces(self) -> ConfigFile:
+        return self.file("manual_spaces.json")
 
     @property
     def sources(self) -> ConfigFile:

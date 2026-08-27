@@ -12,6 +12,7 @@ nDCG 需要 0—3 分级人工标注，此处不计算。
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections import defaultdict
 from dataclasses import dataclass
@@ -20,12 +21,14 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from ..index.backends.base import RECALL_SYMBOL
 from .contracts import SearchHit, SearchResponse
 from .search import SearchService
-
 __all__ = [
     "EVAL_HARNESS_VERSION",
     "ANNOTATION_STATUS",
     "ANNOTATOR",
+    "LABEL_SCHEME",
+    "NDCG_K",
     "EvalCase",
+    "binary_ndcg",
     "load_cases",
     "judge",
     "run_case",
@@ -33,9 +36,16 @@ __all__ = [
     "replay",
 ]
 
-EVAL_HARNESS_VERSION = "eval-harness-1.0.0"
+EVAL_HARNESS_VERSION = "eval-harness-2.0.0"
 ANNOTATION_STATUS = "provisional_machine"
 ANNOTATOR = "machine:eval-bootstrap-1.0.0"
+
+# §11.1 的 nDCG 需要 0—3 分级人工标注；当前只有二值机器标注。
+# 二值增益下的 nDCG 是一个合法且可重现的量，但它回答不了「非常相关」与
+# 「勉强相关」的区别，因此只能用于同一评测集上的前后对比，
+# 不得声称通过了 §11 的验收。报告里必须带着 label_scheme 一起出现。
+LABEL_SCHEME = "binary"
+NDCG_K = 10
 
 # 判定需要的完整正文由调用方提供：附录 F 的 snippet 只有 160 字符，
 # 用它做 text_contains_any 会把正文靠后的证据全部判成未命中。
@@ -97,7 +107,7 @@ def judge(case: EvalCase, hit: SearchHit, evidence: str) -> bool:
     if expect.get("runtime_flavor_present") and not hit.runtime_flavor:
         return False
     if "arkts_language_version_in" in expect:
-        if hit.arkts_version not in expect["arkts_language_version_in"]:
+        if hit.arkts_language_version not in expect["arkts_language_version_in"]:
             return False
     if "path_contains_any" in expect:
         path = f"{hit.repo_path or ''}/{hit.file_path or ''}"
@@ -110,6 +120,21 @@ def judge(case: EvalCase, hit: SearchHit, evidence: str) -> bool:
     if expect.get("require_locator") and not hit.locator.is_resolvable():
         return False
     return True
+
+
+def binary_ndcg(judgments: Sequence[bool], k: int = NDCG_K) -> float:
+    """二值增益下的 nDCG@k。
+
+    理想排序是「全部相关结果排在最前」，因此 IDCG 只取本次返回中相关结果的条数——
+    用评测集里标注的相关总数当 IDCG 会把「召回不全」和「排序不好」混成一个数，
+    而重排只能改变后者。
+    """
+    top = list(judgments[:k])
+    if not any(top):
+        return 0.0
+    dcg = sum(1.0 / math.log2(rank + 2) for rank, ok in enumerate(top) if ok)
+    ideal = sum(1.0 / math.log2(rank + 2) for rank in range(sum(top)))
+    return round(dcg / ideal, 4) if ideal else 0.0
 
 
 def run_case(
@@ -136,6 +161,9 @@ def run_case(
         "query": case.query,
         "answerable": case.answerable,
         "returned": response.total_candidates,
+        "observed_candidates": response.observed_candidates,
+        "eligible_observed": response.eligible_observed,
+        "has_more": response.has_more,
         "primary": len(primary),
         "exploratory_filtered": len(response.exploratory),
         "first_hit_rank": first_hit,
@@ -143,6 +171,8 @@ def run_case(
         "hit_at_3": bool(first_hit is not None and first_hit <= 3),
         "hit_at_5": bool(first_hit is not None and first_hit <= 5),
         "reciprocal_rank": (1.0 / first_hit) if first_hit else 0.0,
+        "ndcg_at_10": binary_ndcg(judgments, NDCG_K),
+        "rerank_scores": [hit.rerank_score for hit in primary[:5]],
         "traceable_rate": (
             round(len(traceable) / len(primary), 4) if primary else None
         ),
@@ -168,13 +198,15 @@ def run_case(
 
 
 def _dispatch(service: SearchService, case: EvalCase, k: int) -> SearchResponse:
-    """评测通道 -> 服务入口。
+    """评测通道 -> 查询模式。
 
-    符号通道走组件/规范检索，其余走文档搜索；两者共用同一契约（SEA-014）。
+    符号通道走组件/规范视图，其余走文档搜索。两者是**同一个服务的不同查询模式**
+    （SEA-002），共用同一契约与同一执行路径；``scenario_m0`` 评测集名为兼容既有
+    基线保留，不代表存在独立场景检索服务（ADR-008）。
     """
     if case.channel == RECALL_SYMBOL:
-        return service.reference_search(case.query, k=k)
-    return service.document_search(case.query, k=k)
+        return service.reference_search(case.query, limit=k)
+    return service.document_search(case.query, limit=k)
 
 
 def _locator_text(hit: SearchHit) -> str | None:
@@ -209,6 +241,11 @@ def aggregate(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             if answerable
             else None
         ),
+        "ndcg_at_10": (
+            round(sum(r["ndcg_at_10"] for r in answerable) / len(answerable), 4)
+            if answerable
+            else None
+        ),
         "wrong_zero_result_rate": rate(answerable, "wrong_zero_result"),
         "correct_no_result_rate": rate(unanswerable, "correct_no_result"),
         "source_traceable_rate": (
@@ -233,8 +270,15 @@ def replay(
     *,
     k: int,
     evidence_lookup: EvidenceLookup,
+    baseline_service: SearchService | None = None,
 ) -> dict[str, Any]:
-    """执行全部用例并产出报告（EVA-002 一键回放）。"""
+    """执行全部用例并产出报告（EVA-002 一键回放）。
+
+    ``baseline_service`` 用于 AC-SEA-05 的「重排后不低于重排前」：传入一个
+    关闭重排的同源服务，两边跑同一批用例再逐题对比。不用响应内部推算重排前次序，
+    因为那要求响应额外暴露一份未重排的排名，而附录 F 没有这个字段。
+    """
+    cases = list(cases)
     results = [
         run_case(service, case, k=k, evidence_lookup=evidence_lookup)
         for case in cases
@@ -243,11 +287,12 @@ def replay(
     for item in results:
         per_set[item["set_id"]].append(item)
 
-    return {
+    report: dict[str, Any] = {
         "harness_version": EVAL_HARNESS_VERSION,
         "annotation": {
             "annotator": ANNOTATOR,
             "annotation_status": ANNOTATION_STATUS,
+            "label_scheme": LABEL_SCHEME,
             "human_annotators": 0,
             "adjudicated": False,
             "valid_for_p0_acceptance": False,
@@ -256,14 +301,63 @@ def replay(
                 "当前为机器构造的临时标注，仅可用于版本间对比与缺陷诊断"
             ),
         },
-        "metrics_not_computed": {
-            "ndcg_at_10": "需要 0—3 分级人工标注（§11.1），当前判定为二值谓词",
+        "metrics_caveats": {
+            "ndcg_at_10": (
+                "在二值增益（label_scheme=binary）上计算，用于同一评测集内的重排前后对比；"
+                "§11.1 要求的 0—3 分级人工 nDCG 尚未具备，不得据此声称通过验收"
+            ),
         },
         "k": k,
         "per_set": {name: aggregate(rows) for name, rows in sorted(per_set.items())},
         "overall": aggregate(results),
         "results": results,
     }
+    if baseline_service is not None:
+        report["rerank_comparison"] = _compare_rerank(
+            baseline_service, cases, results, k=k, evidence_lookup=evidence_lookup
+        )
+    return report
+
+
+def _compare_rerank(
+    baseline_service: SearchService,
+    cases: Sequence[EvalCase],
+    reranked: Sequence[Mapping[str, Any]],
+    *,
+    k: int,
+    evidence_lookup: EvidenceLookup,
+) -> dict[str, Any]:
+    before = [
+        run_case(baseline_service, case, k=k, evidence_lookup=evidence_lookup)
+        for case in cases
+    ]
+    by_id = {item["query_id"]: item for item in before}
+    promoted = [
+        {
+            "query_id": item["query_id"],
+            "before_rank": by_id[item["query_id"]]["first_hit_rank"],
+            "after_rank": item["first_hit_rank"],
+        }
+        for item in reranked
+        if _rank_improved(by_id[item["query_id"]]["first_hit_rank"], item["first_hit_rank"])
+    ]
+    demoted = [
+        item["query_id"]
+        for item in reranked
+        if _rank_improved(item["first_hit_rank"], by_id[item["query_id"]]["first_hit_rank"])
+    ]
+    return {
+        "before": aggregate(before),
+        "after": aggregate(reranked),
+        "promoted_cases": promoted,
+        "demoted_cases": demoted,
+    }
+
+
+def _rank_improved(old: int | None, new: int | None) -> bool:
+    if new is None:
+        return False
+    return old is None or new < old
 
 
 def sqlite_evidence_lookup(db_path: str) -> EvidenceLookup:

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "corpus_profile_version": "corpus-profile-1.0.0",
+  "primary_documents": {
+    "repo_path": "official/openharmony_gitcode/docs",
+    "source_commit": "189e0f2ddb93682c9e9d3e493007d35e35d105dd",
+    "path_prefix": "zh-cn/"
+  },
+  "manual_documents": {
+    "repo_path_prefix": "manual/",
+    "lifecycle_states": ["published"]
+  },
+  "preserve_symbols": true,
+  "release_notes": "include_under_primary_prefix"
+}

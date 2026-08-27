@@ -116,6 +116,15 @@
     {
       "id": "arkts_specification_pdf",
       "root_path": "official/arkts_specification/1.2.0-alpha-20250307",
+      "source_kind": "file_external",
+      "upstream_url": "https://gitee.com/openharmony/arkcompiler_runtime_core/releases/tag/ArkTS-spec-1.2.0-alpha-20250307",
+      "upstream_url_status": "resolved",
+      "release_assets": {
+        "arktscookbook.pdf": "d517713d66a2d8982972f2bba07086c7fb74b96cfa04f2007517eefee3baec9a",
+        "arktsspecification.pdf": "4b3d054bffced8dda331eec199753125ee0b2b872e3b8142e8df1b4d8a1a73e1",
+        "arktsstandardlibrary.pdf": "5ba93544eb5cb5bebdd8e9cfff29602de343fb053285f0bd79b16ee54aa7f7ed",
+        "arktstutorial.pdf": "eb56cf6a45bf22cbb2d8308b1da72aa9fc15e8e5051589138b81d69c71235ce2"
+      },
       "authority_level": "A",
       "lifecycle_state": "experimental",
       "arkts_language_version": "1.2",

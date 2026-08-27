@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 
 import pytest
 
 from arkts_wiki.config import ConfigBundle
 from arkts_wiki.ingest.pipeline import IngestPipeline, PipelineResult
+
+from tests.fixtures.config_fixture import copy_configs
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -22,12 +25,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 def workspace(tmp_path):
     """构造一个只含文件来源的最小工作区，避免依赖 git 镜像。"""
     config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    for name in ("ingest_rules.json", "chunking.json", "retrieval.json"):
-        source = os.path.join(REPO_ROOT, "config", name)
-        (config_dir / name).write_text(
-            open(source, encoding="utf-8").read(), encoding="utf-8", newline="\n"
-        )
+    copy_configs(str(config_dir), skip=("m0_sources.json",))
 
     data_root = tmp_path / "data"
     docs = data_root / "demo"
@@ -185,6 +183,32 @@ class TestPipelineToStore:
         with SqliteKnowledgeStore(db_path, create=False) as store:
             assert store.knowledge_digest() == before
 
+    def test_reingest_without_fetch_time_preserves_repaired_provenance(
+        self, pipeline, workspace, tmp_path
+    ):
+        db_path = str(tmp_path / "knowledge.db")
+        pipeline.run(db_path=db_path)
+        repaired = "2026-08-01T12:00:00+08:00"
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("UPDATE documents SET fetched_at=?", (repaired,))
+            connection.commit()
+        finally:
+            connection.close()
+
+        guide = os.path.join(workspace[1], "demo", "guide.md")
+        with open(guide, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n## 新内容\n\n触发同一路径的新 revision。\n")
+        pipeline.run(db_path=db_path)
+
+        connection = sqlite3.connect(db_path)
+        try:
+            assert connection.execute(
+                "SELECT fetched_at FROM documents"
+            ).fetchall() == [(repaired,)]
+        finally:
+            connection.close()
+
 
 class TestDuplicateContentFiles:
     """内容完全相同但路径不同的文件必须各自独立。
@@ -200,12 +224,7 @@ class TestDuplicateContentFiles:
     @pytest.fixture()
     def twins(self, tmp_path):
         config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        for name in ("ingest_rules.json", "chunking.json", "retrieval.json"):
-            source = os.path.join(REPO_ROOT, "config", name)
-            (config_dir / name).write_text(
-                open(source, encoding="utf-8").read(), encoding="utf-8", newline="\n"
-            )
+        copy_configs(str(config_dir), skip=("m0_sources.json",))
         (config_dir / "m0_sources.json").write_text(
             json.dumps(
                 {

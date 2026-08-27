@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "manual_spaces_version": "manual-spaces-0.1.0-m1",
+  "frozen_at": "2026-08-10",
+  "description": "人工文档命名空间（MAN-007）。每个空间映射到一个 repo_path 前缀 manual/<space>，并声明其来源类型与权威等级。Git 来源不得使用该前缀，由 ingest/pipeline.py 的 _reject_manual_namespace 结构性拒绝。",
+  "namespace": "manual",
+  "why_separate_from_m0_sources": "m0_sources.json 是冻结的**摄取**来源清单，描述从哪里读入内容；人工空间是**发布**目的地，不参与摄取。混在一起会让「这个 repo_path 会被 Git 同步覆盖吗」变成一个需要逐条查看的问题，而它本应是结构性回答。",
+  "participates_in_rules_fingerprint": true,
+  "fingerprint_rationale": "空间的 source_kind 与 authority_level 会进入 search_facets 并影响 §9.2 条件必填矩阵的判定，因此确实改变派生产物。新增空间导致重建发布是正确行为，不是多余开销。",
+  "spaces": [
+    {
+      "space": "internal",
+      "repo_path": "manual/internal",
+      "id": "manual_internal",
+      "kind": "manual_internal",
+      "authority_level": "B",
+      "corpus_dialect": "openharmony",
+      "purpose": "组织内部原创资料。§9.2 要求记录 manual_revision 与 edited_at；upstream_url 允许为 null 并标记 not_applicable。"
+    },
+    {
+      "space": "external",
+      "repo_path": "manual/external",
+      "id": "manual_external",
+      "kind": "manual_external",
+      "authority_level": "B",
+      "corpus_dialect": "openharmony",
+      "purpose": "人工上传的外部资料。§9.2 与 MAN-006 要求必须记录原始 URL；不得伪造 Git commit。"
+    }
+  ]
+}

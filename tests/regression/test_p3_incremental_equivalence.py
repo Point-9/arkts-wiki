@@ -27,6 +27,7 @@ from arkts_wiki.knowledge.store import SqliteKnowledgeStore
 from arkts_wiki.sync.changeset import ChangeSetBuilder
 
 from tests.fixtures.git_fixture import build_git_fixture
+from tests.fixtures.config_fixture import copy_configs
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 REPO_PATH = "fixture/demo"
@@ -34,12 +35,7 @@ REPO_PATH = "fixture/demo"
 
 def _config_dir(root) -> str:
     directory = root / "config"
-    directory.mkdir()
-    for name in ("ingest_rules.json", "chunking.json", "retrieval.json"):
-        source = os.path.join(REPO_ROOT, "config", name)
-        (directory / name).write_text(
-            open(source, encoding="utf-8").read(), encoding="utf-8", newline="\n"
-        )
+    copy_configs(str(directory), skip=("m0_sources.json",))
     (directory / "m0_sources.json").write_text(
         json.dumps(
             {

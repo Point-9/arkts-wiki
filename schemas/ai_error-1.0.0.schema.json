@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arkts-wiki.local/schemas/ai_error-1.0.0.schema.json",
+  "schemaVersion": "ai-error-contract-1.0.0",
+  "title": "AI 服务错误（SRS 附录 G）",
+  "description": "服务错误不得伪装成建议报告。http_status 必须等于错误码对应的冻结值，不得按调用方或实现变化。",
+  "type": "object",
+  "required": [
+    "contract_version",
+    "error_code",
+    "http_status",
+    "message",
+    "retryable",
+    "retry_after",
+    "request_id"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {"const": "ai-error-contract-1.0.0"},
+    "error_code": {
+      "enum": [
+        "authentication_failed",
+        "authorization_denied",
+        "quota_exceeded",
+        "policy_blocked",
+        "timeout",
+        "model_unavailable",
+        "internal_error"
+      ]
+    },
+    "http_status": {"type": "integer"},
+    "message": {"type": "string"},
+    "retryable": {"type": "boolean"},
+    "retry_after": {
+      "type": ["string", "integer", "null"],
+      "description": "可重试且存在已知恢复时间时填写 RFC 3339 时间或秒数；否则为 null。"
+    },
+    "request_id": {"type": "string", "minLength": 1}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"error_code": {"const": "authentication_failed"}}},
+      "then": {"properties": {"http_status": {"const": 401}, "retryable": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "authorization_denied"}}},
+      "then": {"properties": {"http_status": {"const": 403}, "retryable": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "quota_exceeded"}}},
+      "then": {"properties": {"http_status": {"const": 429}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "policy_blocked"}}},
+      "then": {"properties": {"http_status": {"const": 403}, "retryable": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "timeout"}}},
+      "then": {"properties": {"http_status": {"const": 504}, "retryable": {"const": true}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "model_unavailable"}}},
+      "then": {"properties": {"http_status": {"const": 503}, "retryable": {"const": true}}}
+    },
+    {
+      "if": {"properties": {"error_code": {"const": "internal_error"}}},
+      "then": {"properties": {"http_status": {"const": 500}, "retryable": {"const": true}}}
+    },
+    {
+      "if": {"properties": {"retryable": {"const": false}}},
+      "then": {"properties": {"retry_after": {"const": null}}}
+    }
+  ]
+}
